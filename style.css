@@ -1,5 +1,5 @@
 /* =========================================================
-   PRO CLOUD v9 — DESIGN SYSTEM "CLEAN SLATE" (30h+ UNIFICADO)
+   PRO CLOUD v11 — DESIGN SYSTEM FULL-WIDTH & DARK MODE
    ========================================================= */
 
 @keyframes fadeIn {
@@ -7,14 +7,23 @@
     to { opacity: 1; transform: translateY(0); }
 }
 
+@keyframes toastSlideUp {
+    from { opacity: 0; transform: translateY(16px) scale(0.98); }
+    to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
 .animate-fade-in {
     animation: fadeIn 0.25s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
-/* Custom Scrollbar Minimalista */
+.toast-animate {
+    animation: toastSlideUp 0.3s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* Custom Scrollbar Minimalista (Claro & Escuro) */
 ::-webkit-scrollbar {
-    width: 6px;
-    height: 6px;
+    width: 7px;
+    height: 7px;
 }
 ::-webkit-scrollbar-track {
     background: transparent;
@@ -27,9 +36,16 @@
     background: #94a3b8;
 }
 
+html.dark ::-webkit-scrollbar-thumb {
+    background: #334155;
+}
+html.dark ::-webkit-scrollbar-thumb:hover {
+    background: #475569;
+}
+
 /* Pills das 4 Abas Operacionais */
 .queue-pill {
-    padding: 0.45rem 0.9rem;
+    padding: 0.45rem 0.95rem;
     border-radius: 9999px;
     font-size: 0.75rem;
     font-weight: 600;
@@ -46,13 +62,30 @@
 }
 
 .queue-pill.active {
-    background-color: #0f172a;
+    background-color: #2563eb;
     color: #ffffff;
-    border-color: #0f172a;
-    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.2);
+    border-color: #2563eb;
+    box-shadow: 0 1px 4px rgba(37, 99, 235, 0.35);
 }
 
-/* Tabela Escura (High-Contrast Summary Table) */
+html.dark .queue-pill {
+    color: #cbd5e1;
+    background-color: #1e293b;
+    border-color: #334155;
+}
+
+html.dark .queue-pill:hover {
+    background-color: #334155;
+    color: #ffffff;
+}
+
+html.dark .queue-pill.active {
+    background-color: #2563eb;
+    color: #ffffff;
+    border-color: #3b82f6;
+}
+
+/* Tabela Escura (High-Contrast Summary Table — Sem Corte nas Extremidades) */
 .dark-table th {
     background-color: #1e293b;
     color: #94a3b8;
@@ -60,29 +93,49 @@
     font-weight: 700;
     text-transform: uppercase;
     letter-spacing: 0.05em;
-    padding: 0.8rem 0.9rem;
+    padding: 0.9rem 1.1rem;
     border-bottom: 1px solid #334155;
     white-space: nowrap;
 }
 
 .dark-table td {
-    padding: 0.78rem 0.9rem;
+    padding: 0.85rem 1.1rem;
     color: #f1f5f9;
+    line-height: 1.45;
     border-bottom: 1px solid #1e293b;
     transition: background-color 0.15s ease;
+    white-space: nowrap;
+}
+
+.dark-table th:first-child,
+.dark-table td:first-child {
+    padding-left: 1.35rem;
+}
+
+.dark-table th:last-child,
+.dark-table td:last-child {
+    padding-right: 1.75rem;
+    min-width: 96px;
 }
 
 .dark-table tr:last-child td {
     border-bottom: none;
+    padding-top: 1rem;
+    padding-bottom: 1rem;
 }
 
 .dark-table tbody tr:hover td {
     background-color: rgba(30, 41, 59, 0.75);
 }
 
-/* Controle Estrito de Exportação PDF Executivo */
+/* Controle Estrito de Exportação PDF Executivo (Isolado do Tema Escuro) */
 #pdfContent {
     display: none;
+}
+
+body.is-printing {
+    background: #ffffff !important;
+    color: #0f172a !important;
 }
 
 body.is-printing > *:not(#pdfContent) {
@@ -91,7 +144,8 @@ body.is-printing > *:not(#pdfContent) {
 
 body.is-printing #pdfContent {
     display: block !important;
-    background: #ffffff;
+    background: #ffffff !important;
+    color: #0f172a !important;
     padding: 16px;
 }
 

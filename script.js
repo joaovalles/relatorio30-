@@ -1,11 +1,11 @@
 // ============================================================================
-// PRO CLOUD v10 — INTELIGÊNCIA OPERACIONAL 30h+ (ALTA ESCALA 6.000+ PEDIDOS)
-// Compatível com Snapshots Sharded (Extensão v2.2), Legado e RELATÓRIO 30+.xlsx
+// PRO CLOUD v11 — INTELIGÊNCIA OPERACIONAL 30h+ (REAL-TIME, FULL-WIDTH & DARK)
+// Listener onSnapshot não-intrusivo + Tema Escuro + Alta Escala 6.000+ Pedidos
 // ============================================================================
 
 import { initializeApp } from "https://www.gstatic.com/firebasejs/12.17.1/firebase-app.js";
 import {
-    getFirestore, collection, doc, setDoc, getDocs, deleteDoc, query, orderBy, limit
+    getFirestore, collection, doc, setDoc, getDocs, deleteDoc, query, orderBy, limit, onSnapshot
 } from "https://www.gstatic.com/firebasejs/12.17.1/firebase-firestore.js";
 import {
     getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut, updatePassword
@@ -31,7 +31,6 @@ const reportsCollection = collection(db, "relatorios");
 
 if (typeof Chart !== "undefined") {
     Chart.defaults.font.family = "'Inter', sans-serif";
-    Chart.defaults.color = "#64748b";
 }
 
 const $ = (id) => document.getElementById(id);
@@ -132,13 +131,67 @@ let activeQueuePill = "ALL";
 let currentPage = 1;
 let currentTeamMessage = "";
 
+// Controle de Tempo Real (onSnapshot) Não-Intrusivo
+let unsubscribeReportsStream = null;
+let isFirstSnapshotStreamLoad = true;
+let knownSnapshotIds = new Set();
+let pendingToastReportId = null;
+let locallySavedReportId = null;
+
+// Instâncias Chart.js
 let chartTrendHistory = null;
 let chartStatusStacked = null;
 let chartAging = null;
 let chartQueueDoughnut = null;
 
 // ============================================================================
-// AUTENTICAÇÃO & INICIALIZAÇÃO AUTOMÁTICA
+// GERENCIAMENTO DE TEMA (DARK / LIGHT MODE)
+// ============================================================================
+
+function isDarkMode() {
+    return document.documentElement.classList.contains("dark");
+}
+
+function getChartThemePalette() {
+    const dark = isDarkMode();
+    return {
+        textColor: dark ? "#94a3b8" : "#64748b",
+        legendColor: dark ? "#cbd5e1" : "#475569",
+        gridColor: dark ? "rgba(51, 65, 85, 0.45)" : "#f1f5f9",
+        pointBg: dark ? "#0f172a" : "#ffffff",
+        lineFill: dark ? "rgba(59, 130, 246, 0.16)" : "rgba(37, 99, 235, 0.1)"
+    };
+}
+
+function syncThemeToggleUi() {
+    const dark = isDarkMode();
+    document.querySelectorAll(".theme-toggle-icon").forEach((el) => {
+        el.textContent = dark ? "☀️" : "🌙";
+    });
+    if ($("themeToggleLabel")) {
+        $("themeToggleLabel").textContent = dark ? "Modo Claro" : "Modo Escuro";
+    }
+}
+
+window.toggleTheme = function () {
+    const root = document.documentElement;
+    const willBeDark = !root.classList.contains("dark");
+    root.classList.toggle("dark", willBeDark);
+    localStorage.setItem("procloud_v11_theme", willBeDark ? "dark" : "light");
+    syncThemeToggleUi();
+
+    if (allOrders.length > 0 || historyCache.length > 0) {
+        renderTrendHistoryChart();
+        renderStatusStackedChart();
+        renderAgingChart();
+        renderQueueDoughnutChart();
+    }
+};
+
+syncThemeToggleUi();
+
+// ============================================================================
+// AUTENTICAÇÃO & INICIALIZAÇÃO DO STREAM EM TEMPO REAL
 // ============================================================================
 
 async function fazerLogin() {
@@ -167,7 +220,7 @@ async function fazerLogin() {
         } else if (code === "auth/too-many-requests") {
             errBox.innerText = "Muitas tentativas seguidas. Aguarde alguns instantes e tente novamente.";
         } else {
-            errBox.innerText = `Falha na autenticação (${code || error.message || "verifique restrições da API Key"}).`;
+            errBox.innerText = `Falha na autenticação (${code || error.message || "verifique conexão"}).`;
         }
         errBox.classList.remove("hidden");
     } finally {
@@ -190,14 +243,15 @@ if ($("passwordInput")) {
     });
 }
 
-onAuthStateChanged(auth, async (user) => {
+onAuthStateChanged(auth, (user) => {
     if (user) {
         $("loginScreen").classList.add("hidden");
         $("top-nav").classList.remove("hidden");
         $("mainContainer").classList.remove("hidden");
         loadLocalIntegrationPrefs();
-        await fetchHistoryFromFirebase(true);
+        startRealtimeReportsStream();
     } else {
+        stopRealtimeReportsStream();
         $("loginScreen").classList.remove("hidden");
         $("top-nav").classList.add("hidden");
         $("mainContainer").classList.add("hidden");
@@ -205,6 +259,7 @@ onAuthStateChanged(auth, async (user) => {
 });
 
 window.fazerLogout = function () {
+    stopRealtimeReportsStream();
     signOut(auth).then(() => {
         $("emailInput").value = "";
         $("passwordInput").value = "";
@@ -215,16 +270,16 @@ window.alterarSenha = async function () {
     const newPass = $("newPasswordInput").value;
     const confirmPass = $("confirmPasswordInput").value;
     const msg = $("passwordMsg");
-    msg.classList.remove("hidden", "text-rose-600", "text-emerald-600");
+    msg.classList.remove("hidden", "text-rose-500", "text-emerald-500");
 
     if (!newPass || newPass.length < 6) {
         msg.innerText = "A senha deve ter no mínimo 6 caracteres.";
-        msg.classList.add("text-rose-600");
+        msg.classList.add("text-rose-500");
         return;
     }
     if (newPass !== confirmPass) {
         msg.innerText = "As senhas não coincidem.";
-        msg.classList.add("text-rose-600");
+        msg.classList.add("text-rose-500");
         return;
     }
 
@@ -232,27 +287,130 @@ window.alterarSenha = async function () {
         try {
             await updatePassword(auth.currentUser, newPass);
             msg.innerText = "✓ Senha atualizada com sucesso!";
-            msg.classList.add("text-emerald-600");
+            msg.classList.add("text-emerald-500");
             $("newPasswordInput").value = "";
             $("confirmPasswordInput").value = "";
         } catch (_error) {
             msg.innerText = "Sessão expirada. Faça login novamente para alterar a senha.";
-            msg.classList.add("text-rose-600");
+            msg.classList.add("text-rose-500");
         }
     }
 };
 
 window.switchTab = function (tabId) {
     ["tab-analise", "tab-historico", "tab-conta"].forEach((id) => $(id).classList.add("hidden"));
-    const inactiveNav = "px-3.5 py-1.5 rounded-lg text-xs font-semibold text-slate-300 hover:text-white hover:bg-slate-700/50 transition flex items-center gap-1.5";
-    const activeNav = "px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 text-white shadow-sm transition flex items-center gap-1.5";
+    const inactiveNav = "relative px-3.5 py-1.5 rounded-lg text-xs font-semibold text-slate-300 hover:text-white hover:bg-slate-700/50 transition flex items-center gap-1.5";
+    const activeNav = "relative px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 text-white shadow-sm transition flex items-center gap-1.5";
 
     $("nav-analise").className = tabId === "tab-analise" ? activeNav : inactiveNav;
     $("nav-historico").className = tabId === "tab-historico" ? activeNav : inactiveNav;
     $("nav-conta").className = tabId === "tab-conta" ? activeNav : inactiveNav;
 
     $(tabId).classList.remove("hidden");
-    if (tabId === "tab-historico") renderHistoryTable();
+    if (tabId === "tab-historico") {
+        $("snapNewDot").classList.add("hidden");
+        renderHistoryTable();
+    }
+};
+
+// ============================================================================
+// STREAM EM TEMPO REAL (FIRESTORE onSnapshot) & TOAST NÃO-INTRUSIVO
+// ============================================================================
+
+function stopRealtimeReportsStream() {
+    if (unsubscribeReportsStream) {
+        unsubscribeReportsStream();
+        unsubscribeReportsStream = null;
+    }
+    isFirstSnapshotStreamLoad = true;
+    knownSnapshotIds.clear();
+}
+
+function startRealtimeReportsStream() {
+    stopRealtimeReportsStream();
+
+    const q = query(reportsCollection, orderBy("timestamp", "desc"), limit(40));
+    unsubscribeReportsStream = onSnapshot(
+        q,
+        async (snap) => {
+            const incoming = [];
+            snap.forEach((d) => incoming.push({ id: d.id, ...d.data() }));
+            historyCache = incoming;
+
+            $("navHistCount").innerText = historyCache.length;
+            renderHistoryTable();
+
+            // 1º Carregamento inicial ao abrir o painel
+            if (isFirstSnapshotStreamLoad) {
+                incoming.forEach((r) => knownSnapshotIds.add(r.id));
+                isFirstSnapshotStreamLoad = false;
+
+                if (historyCache.length > 0 && allOrders.length === 0) {
+                    await loadReport(historyCache[0].id);
+                }
+                return;
+            }
+
+            // 2º Eventos seguintes em tempo real: detecta novos snapshots gerados pela extensão
+            let newestAdded = null;
+            for (const change of snap.docChanges()) {
+                if (change.type === "added" && !knownSnapshotIds.has(change.doc.id)) {
+                    knownSnapshotIds.add(change.doc.id);
+                    const data = { id: change.doc.id, ...change.doc.data() };
+                    if (!newestAdded || (data.timestamp || 0) > (newestAdded.timestamp || 0)) {
+                        newestAdded = data;
+                    }
+                }
+            }
+
+            if (newestAdded && newestAdded.id !== locallySavedReportId) {
+                // Se o painel estava vazio (sem nenhuma análise aberta), carrega direto
+                if (allOrders.length === 0 && !activeReportMeta) {
+                    await loadReport(newestAdded.id);
+                } else {
+                    // Mantém a visualização atual 100% intacta, acende indicador na aba Snapshots e exibe Toast
+                    showNewSnapshotToast(newestAdded);
+                }
+            }
+        },
+        (err) => {
+            console.error("Erro no stream em tempo real do Firestore:", err);
+            $("historyTableBody").innerHTML =
+                `<tr><td colspan="6" class="p-6 text-center text-rose-500 text-xs">Erro na conexão em tempo real (${esc(err.message)}).</td></tr>`;
+        }
+    );
+}
+
+function showNewSnapshotToast(newReport) {
+    pendingToastReportId = newReport.id;
+    $("snapNewDot").classList.remove("hidden");
+
+    const totalNew = Number(newReport.total || 0);
+    const currentTotal = allOrders.length;
+    let diffInfo = "";
+    if (currentTotal > 0) {
+        const diff = totalNew - currentTotal;
+        diffInfo = diff > 0 ? ` (+${diff} vs atual)` : diff < 0 ? ` (${diff} vs atual)` : " (mesmo volume)";
+    }
+
+    $("toastSnapDetails").innerText =
+        `Extração de ${newReport.dateLabel} com ${totalNew.toLocaleString("pt-BR")} pedidos${diffInfo} já adicionada na aba Snapshots.`;
+
+    const toast = $("newSnapshotToast");
+    toast.classList.remove("hidden");
+}
+
+window.dismissNewSnapshotToast = function () {
+    $("newSnapshotToast").classList.add("hidden");
+};
+
+window.openPendingNewSnapshot = async function () {
+    const targetId = pendingToastReportId || (historyCache[0] && historyCache[0].id);
+    $("newSnapshotToast").classList.add("hidden");
+    $("snapNewDot").classList.add("hidden");
+    if (targetId) {
+        await loadReport(targetId);
+    }
 };
 
 // ============================================================================
@@ -282,7 +440,7 @@ window.saveSheetIntegrationConfig = function () {
 
     const msg = $("cfgSaveMsg");
     msg.innerText = "✓ Configuração salva no navegador!";
-    msg.className = "text-center text-xs font-semibold mt-3 text-emerald-600";
+    msg.className = "text-center text-xs font-semibold mt-3 text-emerald-500";
     updateSheetsLinkButtons();
 };
 
@@ -400,40 +558,21 @@ window.syncSheetManualFeedback = async function () {
 };
 
 // ============================================================================
-// FIREBASE FIRESTORE: LEITURA & GRAVAÇÃO SHARDED (SUPORTE 6.000+ PEDIDOS)
+// FIREBASE FIRESTORE: CARREGAMENTO & GRAVAÇÃO SHARDED (SUPORTE 6.000+ PEDIDOS)
 // ============================================================================
 
 window.loadLatestSnapshotFromCloud = async function () {
+    if (historyCache.length === 0) return;
     const btn = $("btnSyncLatest");
-    btn.innerText = "⏳ Buscando...";
+    btn.innerText = "⏳ Carregando...";
     btn.disabled = true;
     try {
-        await fetchHistoryFromFirebase(true);
+        $("newSnapshotToast").classList.add("hidden");
+        $("snapNewDot").classList.add("hidden");
+        await loadReport(historyCache[0].id);
     } finally {
-        btn.innerHTML = "<span>🔄</span> Atualizar Nuvem";
+        btn.innerHTML = "<span>🔄</span> Carregar Última";
         btn.disabled = false;
-    }
-};
-
-window.fetchHistoryFromFirebase = async function (autoLoadNewest = false) {
-    try {
-        const q = query(reportsCollection, orderBy("timestamp", "desc"), limit(40));
-        const snap = await getDocs(q);
-        historyCache = [];
-        snap.forEach((d) => historyCache.push({ id: d.id, ...d.data() }));
-
-        $("navHistCount").innerText = historyCache.length;
-        renderHistoryTable();
-
-        if (autoLoadNewest && historyCache.length > 0) {
-            await loadReport(historyCache[0].id);
-        } else if (allOrders.length > 0) {
-            renderTrendHistoryChart();
-        }
-    } catch (e) {
-        console.error("Erro ao listar histórico:", e);
-        $("historyTableBody").innerHTML =
-            `<tr><td colspan="6" class="p-6 text-center text-rose-500 text-xs">Erro ao consultar Firebase Firestore (${esc(e.message)}).</td></tr>`;
     }
 };
 
@@ -450,7 +589,17 @@ window.loadReport = async function (reportId) {
         let loadedOrders = [];
 
         if (Number(report.schemaVersion) >= 8 && Number(report.chunkCount) > 0) {
-            const lotesSnap = await getDocs(collection(db, "relatorios", reportId, "lotes"));
+            const expectedChunks = Number(report.chunkCount);
+            let lotesSnap = await getDocs(collection(db, "relatorios", reportId, "lotes"));
+
+            // Caso o usuário clique imediatamente enquanto a extensão ainda termina de enviar os lotes
+            let retries = 0;
+            while (lotesSnap.size < expectedChunks && retries < 5) {
+                await new Promise((res) => setTimeout(res, 900));
+                lotesSnap = await getDocs(collection(db, "relatorios", reportId, "lotes"));
+                retries++;
+            }
+
             const chunkList = [];
             lotesSnap.forEach((ld) => chunkList.push(ld.data()));
             chunkList.sort((a, b) => (a.idx || 0) - (b.idx || 0));
@@ -483,6 +632,12 @@ window.loadReport = async function (reportId) {
 
         activeReportMeta = report;
         allOrders = loadedOrders;
+        if (pendingToastReportId === reportId) {
+            pendingToastReportId = null;
+            $("newSnapshotToast").classList.add("hidden");
+            $("snapNewDot").classList.add("hidden");
+        }
+
         $("btnSave").classList.add("hidden");
         $("btnSave").classList.remove("flex");
         $("feedbackSyncBadge").classList.add("hidden");
@@ -494,6 +649,7 @@ window.loadReport = async function (reportId) {
         rebuildAggregationsFromOrders(report.counts);
         updateSheetsLinkButtons();
         refreshAllVisualizations();
+        renderHistoryTable();
         window.switchTab("tab-analise");
     } catch (err) {
         alert("Erro ao abrir lotes do snapshot: " + err.message);
@@ -510,6 +666,9 @@ window.saveCurrentReport = async function () {
     try {
         const ts = Date.now();
         const reportId = `rep_${ts}`;
+        locallySavedReportId = reportId;
+        knownSnapshotIds.add(reportId);
+
         const chunks = [];
         for (let i = 0; i < allOrders.length; i += FIRESTORE_CHUNK_SIZE) {
             chunks.push(allOrders.slice(i, i + FIRESTORE_CHUNK_SIZE));
@@ -527,7 +686,7 @@ window.saveCurrentReport = async function () {
 
         const sheetId = getEffectiveSpreadsheetId();
         const masterDoc = {
-            schemaVersion: 10,
+            schemaVersion: 11,
             timestamp: ts,
             dateLabel: new Date(ts).toLocaleString("pt-BR"),
             total: allOrders.length,
@@ -540,7 +699,7 @@ window.saveCurrentReport = async function () {
             summaryJson: JSON.stringify({ totalValue: Math.round(totalValue * 100) / 100, tabCounts })
         };
 
-        await setDoc(doc(db, "relatorios", reportId), masterDoc);
+        // Grava os lotes primeiro para que tudo esteja íntegro no instante em que o cabeçalho entrar no stream
         await Promise.all(
             chunks.map((items, idx) =>
                 setDoc(doc(db, "relatorios", reportId, "lotes", `lote_${idx}`), {
@@ -550,10 +709,10 @@ window.saveCurrentReport = async function () {
                 })
             )
         );
+        await setDoc(doc(db, "relatorios", reportId), masterDoc);
 
         btn.classList.add("hidden");
         btn.classList.remove("flex");
-        await fetchHistoryFromFirebase(false);
         activeReportMeta = { id: reportId, ...masterDoc };
         $("currentReportLabel").innerText = `Salvo na nuvem em ${masterDoc.dateLabel} (${chunks.length} lote(s))`;
         $("reportSourceBadge").innerText = "Salvo na Nuvem";
@@ -575,7 +734,6 @@ window.deleteReport = async function (reportId) {
         lotesSnap.forEach((ld) => deletions.push(deleteDoc(doc(db, "relatorios", reportId, "lotes", ld.id))));
         await Promise.all(deletions);
         await deleteDoc(doc(db, "relatorios", reportId));
-        await fetchHistoryFromFirebase(false);
     } catch (err) {
         alert("Erro ao excluir registro: " + err.message);
     }
@@ -583,6 +741,8 @@ window.deleteReport = async function (reportId) {
 
 function renderHistoryTable() {
     const tbody = $("historyTableBody");
+    if (!tbody) return;
+
     if (historyCache.length === 0) {
         tbody.innerHTML = `<tr><td colspan="6" class="p-8 text-center text-slate-400 text-xs">Nenhum snapshot salvo ainda.</td></tr>`;
         return;
@@ -592,26 +752,35 @@ function renderHistoryTable() {
         Number(v || 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL", maximumFractionDigits: 0 });
 
     tbody.innerHTML = historyCache
-        .map((item) => {
+        .map((item, idx) => {
             let totalVal = 0;
             if (item.summaryJson) {
                 try { totalVal = JSON.parse(item.summaryJson).totalValue || 0; } catch (_e) {}
             }
             const isV8 = Number(item.schemaVersion) >= 8;
+            const isActive = activeReportMeta && activeReportMeta.id === item.id;
+            const isLatest = idx === 0;
+
             const badgeArch = isV8
-                ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-50 text-blue-700 border border-blue-200">v${Number(item.schemaVersion)} Sharded (${Number(item.chunkCount || 1)} lote)</span>`
-                : `<span class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-600">v7 Legado</span>`;
+                ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-500/30">v${Number(item.schemaVersion)} Sharded (${Number(item.chunkCount || 1)} lote)</span>`
+                : `<span class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400">v7 Legado</span>`;
+
+            const activeTag = isActive
+                ? `<span class="ml-2 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300">Em tela</span>`
+                : isLatest
+                ? `<span class="ml-2 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 dark:bg-amber-500/20 text-amber-700 dark:text-amber-300">Mais recente</span>`
+                : "";
 
             const safeId = esc(item.id);
-            return `<tr class="hover:bg-slate-50 transition">
-                <td class="p-3.5 font-medium text-slate-800 whitespace-nowrap">${esc(item.dateLabel)}</td>
-                <td class="p-3.5 text-center font-mono font-bold text-slate-900 tabular-nums">${Number(item.total || 0).toLocaleString("pt-BR")}</td>
-                <td class="p-3.5 text-right font-mono font-semibold text-indigo-700 tabular-nums">${totalVal > 0 ? fmtBRL(totalVal) : "-"}</td>
+            return `<tr class="hover:bg-slate-50 dark:hover:bg-slate-800/60 transition ${isActive ? "bg-blue-50/40 dark:bg-blue-950/20" : ""}">
+                <td class="p-3.5 font-medium text-slate-800 dark:text-slate-100 whitespace-nowrap">${esc(item.dateLabel)}${activeTag}</td>
+                <td class="p-3.5 text-center font-mono font-bold text-slate-900 dark:text-white tabular-nums">${Number(item.total || 0).toLocaleString("pt-BR")}</td>
+                <td class="p-3.5 text-right font-mono font-semibold text-indigo-700 dark:text-indigo-400 tabular-nums">${totalVal > 0 ? fmtBRL(totalVal) : "-"}</td>
                 <td class="p-3.5 text-center">${badgeArch}</td>
-                <td class="p-3.5 text-slate-500 text-xs">${esc(item.createdBy || "-")}</td>
-                <td class="p-3.5 text-right space-x-2 whitespace-nowrap">
-                    <button type="button" onclick="loadReport('${safeId}')" class="bg-blue-50 hover:bg-blue-100 text-blue-700 font-semibold px-3 py-1.5 rounded-lg text-xs transition">Carregar</button>
-                    <button type="button" onclick="deleteReport('${safeId}')" class="bg-rose-50 hover:bg-rose-100 text-rose-700 font-semibold px-3 py-1.5 rounded-lg text-xs transition">Excluir</button>
+                <td class="p-3.5 text-slate-500 dark:text-slate-400 text-xs">${esc(item.createdBy || "-")}</td>
+                <td class="p-3.5 pr-5 text-right space-x-2 whitespace-nowrap">
+                    <button type="button" onclick="loadReport('${safeId}')" class="bg-blue-50 dark:bg-blue-500/15 hover:bg-blue-100 dark:hover:bg-blue-500/25 text-blue-700 dark:text-blue-300 font-semibold px-3 py-1.5 rounded-lg text-xs transition">${isActive ? "Recarregar" : "Carregar"}</button>
+                    <button type="button" onclick="deleteReport('${safeId}')" class="bg-rose-50 dark:bg-rose-500/15 hover:bg-rose-100 dark:hover:bg-rose-500/25 text-rose-700 dark:text-rose-300 font-semibold px-3 py-1.5 rounded-lg text-xs transition">Excluir</button>
                 </td>
             </tr>`;
         })
@@ -756,6 +925,7 @@ window.handleFileUpload = function (event) {
 
         updateSheetsLinkButtons();
         refreshAllVisualizations();
+        renderHistoryTable();
         window.switchTab("tab-analise");
     };
     reader.readAsArrayBuffer(file);
@@ -1000,17 +1170,17 @@ function renderExecutiveKpis() {
         const pct = Math.round((Math.abs(diff) / prevReport.total) * 100);
         if (diff < 0) {
             deltaEl.innerText = `▼ ${diff} (-${pct}%)`;
-            deltaEl.className = "text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 font-mono tabular-nums";
+            deltaEl.className = "text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 font-mono tabular-nums whitespace-nowrap";
         } else if (diff > 0) {
             deltaEl.innerText = `▲ +${diff} (+${pct}%)`;
-            deltaEl.className = "text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 font-mono tabular-nums";
+            deltaEl.className = "text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-100 dark:bg-rose-500/20 text-rose-700 dark:text-rose-300 font-mono tabular-nums whitespace-nowrap";
         } else {
             deltaEl.innerText = "= Estável";
-            deltaEl.className = "text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 font-mono";
+            deltaEl.className = "text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-mono whitespace-nowrap";
         }
     } else {
         deltaEl.innerText = "Base Atual";
-        deltaEl.className = "text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 font-mono";
+        deltaEl.className = "text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-mono whitespace-nowrap";
     }
 }
 
@@ -1041,7 +1211,7 @@ function renderDarkSummaryTable() {
                 : `<span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">Atendimento</span>`;
 
         const dim = (n, color = "text-slate-200") =>
-            n > 0 ? `<span class="font-mono font-semibold ${color}">${n}</span>` : `<span class="font-mono text-slate-600">0</span>`;
+            n > 0 ? `<span class="font-mono font-semibold ${color}">${n.toLocaleString("pt-BR")}</span>` : `<span class="font-mono text-slate-600">0</span>`;
 
         const safeAttrSt = esc(st);
         html += `<tr data-status="${safeAttrSt}" onclick="quickFilterByStatus(this.dataset.status)" class="cursor-pointer">
@@ -1053,20 +1223,20 @@ function renderDarkSummaryTable() {
             <td class="text-center tabular-nums">${dim(b.anymarket, "text-sky-300")}</td>
             <td class="text-center tabular-nums">${dim(b.flags, "text-amber-300")}</td>
             <td class="text-right font-mono text-xs tabular-nums text-slate-300">${b.valor > 0 ? formatCurrencyBRL(b.valor) : "-"}</td>
-            <td class="text-right font-mono text-base tabular-nums ${b.total > 0 ? "text-white font-bold" : "text-slate-600"}">${b.total}</td>
+            <td class="text-right font-mono text-base tabular-nums ${b.total > 0 ? "text-white font-bold" : "text-slate-600"}">${b.total.toLocaleString("pt-BR")}</td>
         </tr>`;
     });
 
     html += `<tr class="bg-slate-800/90 font-bold">
         <td class="text-white">TOTAL CONSOLIDADO (30h+)</td>
         <td></td>
-        <td class="text-center font-mono text-slate-200 tabular-nums">${gAv}</td>
-        <td class="text-center font-mono text-indigo-300 tabular-nums">${gPc}</td>
-        <td class="text-center font-mono text-orange-300 tabular-nums">${gRet}</td>
-        <td class="text-center font-mono text-sky-300 tabular-nums">${gAny}</td>
-        <td class="text-center font-mono text-amber-300 tabular-nums">${gFlg}</td>
+        <td class="text-center font-mono text-slate-200 tabular-nums">${gAv.toLocaleString("pt-BR")}</td>
+        <td class="text-center font-mono text-indigo-300 tabular-nums">${gPc.toLocaleString("pt-BR")}</td>
+        <td class="text-center font-mono text-orange-300 tabular-nums">${gRet.toLocaleString("pt-BR")}</td>
+        <td class="text-center font-mono text-sky-300 tabular-nums">${gAny.toLocaleString("pt-BR")}</td>
+        <td class="text-center font-mono text-amber-300 tabular-nums">${gFlg.toLocaleString("pt-BR")}</td>
         <td class="text-right font-mono text-emerald-300 tabular-nums">${grandVal > 0 ? formatCurrencyBRL(grandVal) : "-"}</td>
-        <td class="text-right font-mono text-lg text-white tabular-nums">${grandTotal}</td>
+        <td class="text-right font-mono text-base sm:text-lg text-white tabular-nums">${grandTotal.toLocaleString("pt-BR")}</td>
     </tr>`;
 
     tbody.innerHTML = html;
@@ -1130,25 +1300,29 @@ window.copyText = function () {
 };
 
 // ============================================================================
-// GRÁFICOS ESTRATÉGICOS (CHART.JS)
+// GRÁFICOS ESTRATÉGICOS (ADAPTÁVEIS AO TEMA ESCURO & SEM CORTE DE EIXOS/LEGENDA)
 // ============================================================================
 
 function renderTrendHistoryChart() {
     if (chartTrendHistory) chartTrendHistory.destroy();
-    const ctx = $("trendHistoryChart").getContext("2d");
+    const canvas = $("trendHistoryChart");
+    if (!canvas) return;
+    const pal = getChartThemePalette();
 
     const points = [...historyCache].slice(0, 15).reverse();
     const labels = points.length
         ? points.map((p) => {
               const parts = String(p.dateLabel || "").split(",");
-              return parts[0] + (parts[1] ? " " + parts[1].trim().slice(0, 5) : "");
+              const dShort = parts[0].trim().slice(0, 5); // DD/MM (evita corte na borda esquerda)
+              const tShort = parts[1] ? " " + parts[1].trim().slice(0, 5) : "";
+              return dShort + tShort;
           })
         : ["Atual"];
     const values = points.length
         ? points.map((p) => Number(p.total || 0))
         : [allOrders.length];
 
-    chartTrendHistory = new Chart(ctx, {
+    chartTrendHistory = new Chart(canvas.getContext("2d"), {
         type: "line",
         data: {
             labels,
@@ -1156,14 +1330,14 @@ function renderTrendHistoryChart() {
                 {
                     label: "Fila 30h+",
                     data: values,
-                    borderColor: "#2563eb",
-                    backgroundColor: "rgba(37, 99, 235, 0.1)",
+                    borderColor: "#3b82f6",
+                    backgroundColor: pal.lineFill,
                     borderWidth: 2.5,
                     fill: true,
                     tension: 0.35,
                     pointRadius: 4,
-                    pointBackgroundColor: "#ffffff",
-                    pointBorderColor: "#2563eb",
+                    pointBackgroundColor: pal.pointBg,
+                    pointBorderColor: "#3b82f6",
                     pointBorderWidth: 2
                 }
             ]
@@ -1171,10 +1345,19 @@ function renderTrendHistoryChart() {
         options: {
             responsive: true,
             maintainAspectRatio: false,
+            layout: { padding: { top: 8, right: 16, bottom: 8, left: 12 } },
             plugins: { legend: { display: false } },
             scales: {
-                x: { grid: { display: false }, ticks: { maxRotation: 25, font: { size: 10 } } },
-                y: { beginAtZero: true, border: { display: false }, grid: { color: "#f1f5f9" } }
+                x: {
+                    grid: { display: false },
+                    ticks: { color: pal.textColor, maxRotation: 25, font: { size: 10.5 } }
+                },
+                y: {
+                    beginAtZero: true,
+                    border: { display: false },
+                    grid: { color: pal.gridColor },
+                    ticks: { color: pal.textColor }
+                }
             }
         }
     });
@@ -1182,12 +1365,16 @@ function renderTrendHistoryChart() {
 
 function renderStatusStackedChart() {
     if (chartStatusStacked) chartStatusStacked.destroy();
-    const ctx = $("statusStackedChart").getContext("2d");
+    const canvas = $("statusStackedChart");
+    if (!canvas) return;
+    const pal = getChartThemePalette();
 
     const activeSt = Object.keys(statusBreakdowns).filter((st) => statusBreakdowns[st].total > 0);
-    const labels = activeSt.map((s) => s.replace(" (SC)", ""));
+    const labels = activeSt.map((s) =>
+        s.replace(" (SC)", "").replace("AGUARDANDO DISPONIBILIDADE", "AG. DISPONIBILIDADE")
+    );
 
-    chartStatusStacked = new Chart(ctx, {
+    chartStatusStacked = new Chart(canvas.getContext("2d"), {
         type: "bar",
         data: {
             labels: labels.length ? labels : ["Sem pendências"],
@@ -1202,10 +1389,32 @@ function renderStatusStackedChart() {
         options: {
             responsive: true,
             maintainAspectRatio: false,
-            plugins: { legend: { position: "bottom", labels: { usePointStyle: true, boxWidth: 8, padding: 14, font: { size: 11 } } } },
+            layout: { padding: { top: 8, right: 12, bottom: 12, left: 8 } },
+            plugins: {
+                legend: {
+                    position: "bottom",
+                    labels: {
+                        color: pal.legendColor,
+                        usePointStyle: true,
+                        boxWidth: 9,
+                        padding: 16,
+                        font: { size: 11 }
+                    }
+                }
+            },
             scales: {
-                x: { stacked: true, grid: { display: false }, ticks: { font: { size: 10 } } },
-                y: { stacked: true, beginAtZero: true, border: { display: false }, grid: { color: "#f1f5f9" } }
+                x: {
+                    stacked: true,
+                    grid: { display: false },
+                    ticks: { color: pal.textColor, maxRotation: 18, font: { size: 10.5 } }
+                },
+                y: {
+                    stacked: true,
+                    beginAtZero: true,
+                    border: { display: false },
+                    grid: { color: pal.gridColor },
+                    ticks: { color: pal.textColor }
+                }
             }
         }
     });
@@ -1213,6 +1422,10 @@ function renderStatusStackedChart() {
 
 function renderAgingChart() {
     if (chartAging) chartAging.destroy();
+    const canvas = $("agingChart");
+    if (!canvas) return;
+    const pal = getChartThemePalette();
+
     let b1 = 0, b2 = 0, b3 = 0, b4 = 0;
     allOrders.forEach((o) => {
         if (o.hrs < 48) b1++;
@@ -1221,7 +1434,7 @@ function renderAgingChart() {
         else b4++;
     });
 
-    chartAging = new Chart($("agingChart").getContext("2d"), {
+    chartAging = new Chart(canvas.getContext("2d"), {
         type: "bar",
         data: {
             labels: ["30h – 48h", "48h – 72h", "3 a 5 dias (72–120h)", "+5 dias (120h+)"],
@@ -1231,17 +1444,23 @@ function renderAgingChart() {
                     data: [b1, b2, b3, b4],
                     backgroundColor: ["#3b82f6", "#f59e0b", "#f97316", "#e11d48"],
                     borderRadius: 6,
-                    barThickness: 34
+                    barThickness: 38
                 }
             ]
         },
         options: {
             responsive: true,
             maintainAspectRatio: false,
+            layout: { padding: { top: 8, right: 12, bottom: 8, left: 8 } },
             plugins: { legend: { display: false } },
             scales: {
-                x: { grid: { display: false } },
-                y: { beginAtZero: true, border: { display: false }, grid: { color: "#f1f5f9" } }
+                x: { grid: { display: false }, ticks: { color: pal.textColor } },
+                y: {
+                    beginAtZero: true,
+                    border: { display: false },
+                    grid: { color: pal.gridColor },
+                    ticks: { color: pal.textColor }
+                }
             }
         }
     });
@@ -1249,6 +1468,10 @@ function renderAgingChart() {
 
 function renderQueueDoughnutChart() {
     if (chartQueueDoughnut) chartQueueDoughnut.destroy();
+    const canvas = $("queueDoughnutChart");
+    if (!canvas) return;
+    const pal = getChartThemePalette();
+
     let qEst = 0, qAny = 0, qFlg = 0, qAtd = 0;
     allOrders.forEach((o) => {
         if (o.tab === "ATENDIMENTO") qAtd++;
@@ -1257,7 +1480,7 @@ function renderQueueDoughnutChart() {
         else qEst++;
     });
 
-    chartQueueDoughnut = new Chart($("queueDoughnutChart").getContext("2d"), {
+    chartQueueDoughnut = new Chart(canvas.getContext("2d"), {
         type: "doughnut",
         data: {
             labels: ["ESTOQUE (SC)", "ANYMARKET", "FLAGS", "ATENDIMENTO"],
@@ -1274,7 +1497,18 @@ function renderQueueDoughnutChart() {
             responsive: true,
             maintainAspectRatio: false,
             cutout: "66%",
-            plugins: { legend: { position: "bottom", labels: { usePointStyle: true, padding: 16, font: { size: 11 } } } }
+            layout: { padding: { top: 4, bottom: 10 } },
+            plugins: {
+                legend: {
+                    position: "bottom",
+                    labels: {
+                        color: pal.legendColor,
+                        usePointStyle: true,
+                        padding: 16,
+                        font: { size: 11 }
+                    }
+                }
+            }
         }
     });
 }
@@ -1392,46 +1626,46 @@ function renderExplorerPage() {
     for (const o of slice) {
         const agingBadge =
             o.hrs >= 120
-                ? `<span class="px-2 py-0.5 rounded-full text-[11px] font-bold font-mono bg-rose-100 text-rose-800">${Math.round(o.hrs)}h</span>`
+                ? `<span class="px-2 py-0.5 rounded-full text-[11px] font-bold font-mono bg-rose-100 dark:bg-rose-500/20 text-rose-800 dark:text-rose-300">${Math.round(o.hrs)}h</span>`
                 : o.hrs >= 72
-                ? `<span class="px-2 py-0.5 rounded-full text-[11px] font-bold font-mono bg-amber-100 text-amber-800">${Math.round(o.hrs)}h</span>`
-                : `<span class="px-2 py-0.5 rounded-full text-[11px] font-semibold font-mono bg-slate-100 text-slate-700">${Math.round(o.hrs)}h</span>`;
+                ? `<span class="px-2 py-0.5 rounded-full text-[11px] font-bold font-mono bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300">${Math.round(o.hrs)}h</span>`
+                : `<span class="px-2 py-0.5 rounded-full text-[11px] font-semibold font-mono bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">${Math.round(o.hrs)}h</span>`;
 
         const tabBadge =
             o.tab === "ANYMARKET"
-                ? `<span class="px-2 py-0.5 rounded-md text-[10px] font-bold bg-sky-50 text-sky-700 border border-sky-200">ANYMARKET</span>`
+                ? `<span class="px-2 py-0.5 rounded-md text-[10px] font-bold bg-sky-50 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-500/30">ANYMARKET</span>`
                 : o.tab === "FLAGS"
-                ? `<span class="px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-50 text-amber-700 border border-amber-200">FLAGS</span>`
+                ? `<span class="px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-500/30">FLAGS</span>`
                 : o.tab === "ATENDIMENTO"
-                ? `<span class="px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">ATENDIMENTO</span>`
-                : `<span class="px-2 py-0.5 rounded-md text-[10px] font-bold bg-blue-50 text-blue-700 border border-blue-200">ESTOQUE (SC)</span>`;
+                ? `<span class="px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/30">ATENDIMENTO</span>`
+                : `<span class="px-2 py-0.5 rounded-md text-[10px] font-bold bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-500/30">ESTOQUE (SC)</span>`;
 
         const tags = [];
-        if (o.tipo === "PC") tags.push(`<span class="px-2 py-0.5 rounded bg-indigo-100 text-indigo-800 font-bold text-[10px]">🛠️ PC</span>`);
-        else if (o.tipo === "Retirada") tags.push(`<span class="px-2 py-0.5 rounded bg-orange-100 text-orange-800 font-bold text-[10px]">🏢 Retirada</span>`);
-        else tags.push(`<span class="px-2 py-0.5 rounded bg-slate-100 text-slate-600 font-semibold text-[10px]">Avulso</span>`);
+        if (o.tipo === "PC") tags.push(`<span class="px-2 py-0.5 rounded bg-indigo-100 dark:bg-indigo-500/20 text-indigo-800 dark:text-indigo-300 font-bold text-[10px]">🛠️ PC</span>`);
+        else if (o.tipo === "Retirada") tags.push(`<span class="px-2 py-0.5 rounded bg-orange-100 dark:bg-orange-500/20 text-orange-800 dark:text-orange-300 font-bold text-[10px]">🏢 Retirada</span>`);
+        else tags.push(`<span class="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-semibold text-[10px]">Avulso</span>`);
 
-        if (o.any) tags.push(`<span class="px-2 py-0.5 rounded bg-sky-100 text-sky-800 font-semibold text-[10px]">${esc(o.any)}</span>`);
-        if (o.flg) tags.push(`<span class="px-2 py-0.5 rounded bg-amber-100 text-amber-900 font-bold text-[10px]">🚩 ${esc(o.flg)}</span>`);
+        if (o.any) tags.push(`<span class="px-2 py-0.5 rounded bg-sky-100 dark:bg-sky-500/20 text-sky-800 dark:text-sky-300 font-semibold text-[10px]">${esc(o.any)}</span>`);
+        if (o.flg) tags.push(`<span class="px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-500/20 text-amber-900 dark:text-amber-300 font-bold text-[10px]">🚩 ${esc(o.flg)}</span>`);
 
         const locStr = o.cli
-            ? `<div class="font-medium text-slate-800 truncate max-w-[170px]" title="${esc(o.cli)}">${esc(o.cli)}</div><div class="text-[10px] text-slate-400">${o.cid ? esc(o.cid) + " - " : ""}${esc(o.uf || "")}</div>`
+            ? `<div class="font-medium text-slate-800 dark:text-slate-100 truncate max-w-[220px]" title="${esc(o.cli)}">${esc(o.cli)}</div><div class="text-[10px] text-slate-400">${o.cid ? esc(o.cid) + " - " : ""}${esc(o.uf || "")}</div>`
             : `<span class="text-slate-400">-</span>`;
 
         const notaHtml = o.nota
-            ? `<span class="inline-block px-2 py-1 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 font-semibold text-[11px]">${esc(o.nota)}</span>`
-            : `<span class="text-slate-300 text-[11px]">—</span>`;
+            ? `<span class="inline-block px-2 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-500/15 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/30 font-semibold text-[11px]">${esc(o.nota)}</span>`
+            : `<span class="text-slate-300 dark:text-slate-600 text-[11px]">—</span>`;
 
-        html += `<tr class="hover:bg-slate-50/90 transition">
-            <td class="p-3 text-slate-600 font-mono whitespace-nowrap">${esc(o.dt)}</td>
-            <td class="p-3 text-center">${agingBadge}</td>
-            <td class="p-3 font-mono font-bold text-blue-700">${esc(o.id)}</td>
-            <td class="p-3 whitespace-nowrap">${tabBadge}</td>
-            <td class="p-3"><div class="flex flex-wrap gap-1">${tags.join("")}</div></td>
-            <td class="p-3"><span class="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-semibold text-[11px]">${esc(o.st)}</span></td>
-            <td class="p-3">${locStr}</td>
-            <td class="p-3 text-right font-mono font-semibold text-slate-800 whitespace-nowrap tabular-nums">${o.val > 0 ? o.val.toLocaleString("pt-BR", { style: "currency", currency: "BRL" }) : "-"}</td>
-            <td class="p-3">${notaHtml}</td>
+        html += `<tr class="hover:bg-slate-50/90 dark:hover:bg-slate-800/60 transition">
+            <td class="p-3.5 text-slate-600 dark:text-slate-300 font-mono whitespace-nowrap">${esc(o.dt)}</td>
+            <td class="p-3.5 text-center">${agingBadge}</td>
+            <td class="p-3.5 font-mono font-bold text-blue-700 dark:text-blue-400">${esc(o.id)}</td>
+            <td class="p-3.5 whitespace-nowrap">${tabBadge}</td>
+            <td class="p-3.5"><div class="flex flex-wrap gap-1">${tags.join("")}</div></td>
+            <td class="p-3.5"><span class="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-semibold text-[11px]">${esc(o.st)}</span></td>
+            <td class="p-3.5">${locStr}</td>
+            <td class="p-3.5 text-right font-mono font-semibold text-slate-800 dark:text-slate-100 whitespace-nowrap tabular-nums">${o.val > 0 ? o.val.toLocaleString("pt-BR", { style: "currency", currency: "BRL" }) : "-"}</td>
+            <td class="p-3.5">${notaHtml}</td>
         </tr>`;
     }
 

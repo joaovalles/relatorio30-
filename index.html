@@ -1,212 +1,371 @@
 <!DOCTYPE html>
 <html lang="pt-BR">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Análise de Pedidos 30h+ - PRO Cloud</title>
-    
-    <!-- Bibliotecas externas -->
-    <script src="https://cdn.tailwindcss.com"></script>
-    <script src="https://cdn.jsdelivr.net/npm/xlsx/dist/xlsx.full.min.js"></script>
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
-    
-    <!-- Arquivo CSS Externo -->
-    <link rel="stylesheet" href="style.css">
+  <meta charset="UTF-8">
+  <title>PRO Cloud — Coletor ERP 30h+</title>
+  <link rel="stylesheet" href="sidepanel.css">
 </head>
-<body class="bg-gray-100 text-gray-800 font-sans">
+<body>
+  <header class="app-header">
+    <div>
+      <h1>PRO Cloud <span class="accent">Coletor</span></h1>
+      <small class="sub-safe">Modo Passivo GET-Only • Zero Ações no ERP</small>
+    </div>
+    <span class="badge-safe" title="Apenas requisições GET de leitura em memória. Nenhum botão ou formulário do ERP é acionado.">v2.0 Seguro</span>
+  </header>
 
-    <!-- =========== TELA DE LOGIN =========== -->
-    <div id="loginScreen" class="min-h-screen flex items-center justify-center bg-gray-900 absolute inset-0">
-        <div class="bg-white p-8 rounded-lg shadow-xl w-full max-w-md">
-            <h2 class="text-2xl font-bold text-center mb-6 text-blue-900">Acesso Restrito</h2>
-            
-            <div class="mb-4">
-                <label class="block text-gray-700 text-sm font-bold mb-2">E-mail</label>
-                <input type="email" id="emailInput" class="w-full px-3 py-2 border rounded focus:outline-none focus:ring-2 focus:ring-blue-500" placeholder="seu@email.com">
-            </div>
-            
-            <div class="mb-6">
-                <label class="block text-gray-700 text-sm font-bold mb-2">Senha</label>
-                <input type="password" id="passwordInput" class="w-full px-3 py-2 border rounded focus:outline-none focus:ring-2 focus:ring-blue-500" placeholder="••••••••">
-            </div>
-            
-            <button onclick="fazerLogin()" id="btnLogin" class="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-3 px-4 rounded transition">
-                Entrar
-            </button>
-            <p id="loginError" class="text-red-500 text-sm mt-4 hidden text-center font-bold">Credenciais inválidas.</p>
-        </div>
+  <!-- Status das Conexões -->
+  <section class="card status-card">
+    <div class="status-row">
+      <span class="dot" id="dotErp"></span>
+      <span id="txtErp">Verificando aba do ERP...</span>
+    </div>
+    <div class="status-row">
+      <span class="dot" id="dotSheets"></span>
+      <span id="txtSheets">Verificando planilha...</span>
+    </div>
+    <div class="status-row">
+      <span class="dot" id="dotCloud"></span>
+      <span id="txtCloud">PRO Cloud (Firebase): Verificando...</span>
+    </div>
+    <button id="btnRefreshStatus" class="btn-link">Atualizar status das conexões</button>
+  </section>
+
+  <!-- Seletor de Modo -->
+  <nav class="mode-tabs">
+    <button id="tabBtn30h" class="mode-tab active">⚡ Relatório 30h+</button>
+    <button id="tabBtnManual" class="mode-tab">🔎 Consulta Manual</button>
+  </nav>
+
+  <!-- Configuração Unificada (Apps Script + Planilha Fixa + Login Firebase) -->
+  <details class="card" id="connectorDetails">
+    <summary>⚙️ Conexões: Planilha 30+ &amp; Login PRO Cloud (1x)</summary>
+
+    <div class="field">
+      <label for="gasUrl">URL do Conector Apps Script (v2.0):</label>
+      <input type="url" id="gasUrl" value="https://script.google.com/a/macros/terabyteshop.com.br/s/AKfycbwhhFdNlynO5mayMONyyf8hfJsuNLwOtJq502YVqXYBQ5CiLynBI0rbV1WXRSsiJdSLAg/exec">
     </div>
 
-    <!-- =========== ÁREA DA INTERFACE (APP) =========== -->
-    <div class="main-ui hidden max-w-6xl mx-auto p-4 md:p-6">
-        
-        <!-- Cabeçalho -->
-        <header class="bg-blue-900 text-white p-6 rounded-t-lg shadow-md flex flex-col md:flex-row justify-between items-center gap-4">
-            <div class="text-center md:text-left">
-                <h1 class="text-2xl font-bold">Dashboard - Pedidos Parados (30h+)</h1>
-                <p class="text-sm opacity-80">Gestão Operacional na Nuvem</p>
-            </div>
-            <div class="flex flex-wrap justify-center gap-4">
-                <button onclick="saveCurrentReport()" id="btnSave" class="hidden bg-yellow-500 hover:bg-yellow-400 text-blue-900 px-4 py-2 rounded font-bold shadow transition">
-                    💾 Salvar no Firebase
-                </button>
-                <label class="bg-blue-600 hover:bg-blue-500 text-white px-6 py-2 rounded cursor-pointer transition font-semibold flex items-center justify-center shadow-lg">
-                    <span>📁 Nova Análise</span>
-                    <input type="file" id="fileInput" accept=".xlsx, .xls, .csv" class="hidden" onchange="handleFileUpload(event)">
-                </label>
-                <button onclick="fazerLogout()" class="bg-red-600 hover:bg-red-500 text-white px-4 py-2 rounded cursor-pointer transition font-bold shadow-lg">
-                    Sair
-                </button>
-            </div>
-        </header>
-
-        <!-- Navegação por Abas -->
-        <div class="bg-white shadow-md rounded-b-lg mb-6 flex border-b border-gray-200">
-            <button onclick="switchTab('tab-analise')" id="nav-analise" class="tab-btn active flex-1 py-4 text-center text-gray-600 hover:text-blue-800">
-                📊 Visão Atual
-            </button>
-            <button onclick="switchTab('tab-historico')" id="nav-historico" class="tab-btn flex-1 py-4 text-center text-gray-600 hover:text-blue-800">
-                🗂️ Histórico (Nuvem)
-            </button>
-            <button onclick="switchTab('tab-conta')" id="nav-conta" class="tab-btn flex-1 py-4 text-center text-gray-600 hover:text-blue-800">
-                👤 Minha Conta
-            </button>
-        </div>
-
-        <!-- ABA 1: ANÁLISE -->
-        <div id="tab-analise" class="flex flex-col gap-6">
-            <div id="emptyState" class="bg-white p-12 text-center rounded-lg shadow-md text-gray-500">
-                <span class="text-4xl mb-4 block">📈</span>
-                <p class="text-lg">Carregue uma planilha ou selecione um relatório do histórico para visualizar os dados.</p>
-            </div>
-
-            <div id="uiArea" class="hidden flex-col gap-6">
-                <div class="bg-blue-50 border-l-4 border-blue-500 p-4 rounded text-blue-800 flex justify-between items-center">
-                    <p id="currentReportLabel" class="font-semibold">Relatório em exibição: Análise não salva.</p>
-                </div>
-
-                <!-- Tabela Ocupando Largura Total -->
-                <div class="bg-gray-900 p-6 rounded-lg shadow-xl overflow-x-auto">
-                    <div class="flex justify-between items-center mb-4">
-                        <h2 class="text-xl font-bold text-white">Resumo de Status</h2>
-                        
-                        <!-- Botão de Cópia Minimalista -->
-                        <div class="flex items-center gap-3">
-                            <span id="copyMsg" class="text-green-400 font-bold text-sm hidden transition-all">Copiado!</span>
-                            <button onclick="copyText()" class="bg-gray-700 hover:bg-gray-600 text-white p-2 rounded shadow transition flex items-center justify-center border border-gray-600" title="Copiar Mensagem para a Equipe">
-                                📋
-                            </button>
-                        </div>
-                    </div>
-                    <table class="w-full dark-table border-collapse text-sm" id="mainTable">
-                        <thead>
-                            <tr>
-                                <th>Status</th>
-                                <th>Setor Responsável</th>
-                                <th>QTD</th>
-                            </tr>
-                        </thead>
-                        <tbody id="tableBody"></tbody>
-                    </table>
-                </div>
-
-                <!-- Gráficos -->
-                <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
-                    <div class="bg-white p-6 rounded-lg shadow-md border border-gray-300">
-                        <h3 class="text-lg font-bold mb-4 text-center text-gray-700">Volume por Setor</h3>
-                        <div class="relative h-64"><canvas id="sectorChart"></canvas></div>
-                    </div>
-                    <div class="bg-white p-6 rounded-lg shadow-md border border-gray-300">
-                        <h3 class="text-lg font-bold mb-4 text-center text-gray-700">Gargalos por Status (Ativos)</h3>
-                        <div class="relative h-64"><canvas id="statusChart"></canvas></div>
-                    </div>
-                </div>
-
-                <!-- Botão Relatório Gerencial -->
-                <div class="flex">
-                    <button onclick="generatePDF()" class="w-full bg-red-600 hover:bg-red-700 text-white px-6 py-4 rounded font-bold transition shadow-lg text-lg">
-                        📄 Baixar Relatório PDF (Executivo)
-                    </button>
-                </div>
-
-                <!-- Detalhamento de Pedidos por Setor (Gerado via JS) -->
-                <div id="sectorDetailsContainer" class="flex flex-col gap-6 w-full mt-2">
-                    <!-- Cards de tabelas detalhadas inseridos dinamicamente -->
-                </div>
-            </div>
-        </div>
-
-        <!-- ABA 2: HISTÓRICO -->
-        <div id="tab-historico" class="hidden">
-            <div class="bg-white p-6 rounded-lg shadow-md">
-                <div class="flex justify-between items-center mb-6 border-b pb-4">
-                    <h2 class="text-2xl font-bold text-gray-800">Relatórios Gerados</h2>
-                    <p class="text-gray-500">Armazenados de forma segura no Firebase</p>
-                </div>
-                
-                <div class="overflow-x-auto">
-                    <table class="w-full border-collapse">
-                        <thead>
-                            <tr class="bg-gray-100 text-gray-700">
-                                <th class="p-3 border text-left">Data do Relatório</th>
-                                <th class="p-3 border text-center">Total</th>
-                                <th class="p-3 border text-left">Criado por</th>
-                                <th class="p-3 border text-center">Ações</th>
-                            </tr>
-                        </thead>
-                        <tbody id="historyTableBody">
-                            <tr><td colspan="4" class="p-4 text-center">Carregando dados da nuvem...</td></tr>
-                        </tbody>
-                    </table>
-                </div>
-            </div>
-        </div>
-
-        <!-- ABA 3: MINHA CONTA -->
-        <div id="tab-conta" class="hidden">
-            <div class="bg-white p-6 rounded-lg shadow-md max-w-lg mx-auto">
-                <h2 class="text-2xl font-bold text-gray-800 mb-4 border-b pb-2">Alterar Senha de Acesso</h2>
-                <p class="text-gray-500 text-sm mb-6">Digite sua nova senha abaixo para atualizar suas credenciais.</p>
-                
-                <div class="mb-4">
-                    <label class="block text-gray-700 text-sm font-bold mb-2">Nova Senha</label>
-                    <input type="password" id="newPasswordInput" class="w-full px-3 py-2 border rounded focus:outline-none focus:ring-2 focus:ring-blue-500" placeholder="Mínimo de 6 caracteres">
-                </div>
-
-                <div class="mb-6">
-                    <label class="block text-gray-700 text-sm font-bold mb-2">Confirme a Nova Senha</label>
-                    <input type="password" id="confirmPasswordInput" class="w-full px-3 py-2 border rounded focus:outline-none focus:ring-2 focus:ring-blue-500" placeholder="Digite novamente">
-                </div>
-
-                <button onclick="alterarSenha()" class="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-3 px-4 rounded transition shadow">
-                    Atualizar Senha
-                </button>
-                <p id="passwordMsg" class="text-center font-bold mt-4 hidden"></p>
-            </div>
-        </div>
-
-    </div> 
-
-    <!-- =========== ÁREA DO PDF (ISOLADA DO LAYOUT) =========== -->
-    <div id="pdfContent">
-        <div style="text-align: center; border-bottom: 2px solid #d1d5db; padding-bottom: 20px; margin-bottom: 30px;">
-            <h1 style="font-size: 28px; font-weight: bold; color: #1f2937; margin: 0;">Relatório de Análise Operacional (30h+)</h1>
-            <p id="pdfDate" style="color: #6b7280; font-size: 14px; margin-top: 10px;"></p>
-        </div>
-        
-        <div style="margin-bottom: 40px;">
-            <h2 style="font-size: 20px; font-weight: bold; color: #1e3a8a; border-left: 4px solid #1e3a8a; padding-left: 10px; margin-bottom: 20px;">Síntese do Cenário Operacional</h2>
-            <div id="executiveAnalysis" class="pdf-text-block" style="text-align: justify; font-size: 16px; line-height: 1.6; color: #374151;"></div>
-        </div>
-
-        <div>
-            <h2 style="font-size: 20px; font-weight: bold; color: #1f2937; margin-bottom: 20px;">Quadro Resumo (Ocorrências)</h2>
-            <table id="pdfTable"></table>
-        </div>
+    <div class="field">
+      <label for="reportSheetInput">Planilha Oficial RELATÓRIO 30+ (Link ou ID):</label>
+      <div class="input-action-row">
+        <input type="text" id="reportSheetInput" placeholder="Cole o link da planilha ou clique ao lado ->">
+        <button id="btnUseOpenSheet" class="btn-secondary btn-compact" title="Capturar planilha aberta no Chrome">Usar Aberta</button>
+      </div>
+      <small class="hint compact-hint">Fixando uma vez, você não precisa manter a planilha aberta para sincronizar.</small>
     </div>
 
-    <!-- Arquivo JS Externo -->
-    <script type="module" src="script.js"></script>
+    <div class="row-btns">
+      <button id="btnSaveGas" class="btn-secondary full-width">Salvar e Testar Planilha</button>
+    </div>
+    <small id="gasFeedback" class="hint"></small>
+
+    <hr class="sep">
+
+    <div class="field">
+      <label>Conta PRO Cloud (mesmo login do painel web):</label>
+      <div id="fbLoggedOutBox">
+        <div class="grid-2">
+          <input type="email" id="fbEmail" placeholder="seu@email.com">
+          <input type="password" id="fbPass" placeholder="Senha">
+        </div>
+        <div class="row-btns" style="margin-top:6px;">
+          <button id="btnFbLogin" class="btn-primary">Conectar Firebase</button>
+        </div>
+      </div>
+      <div id="fbLoggedInBox" class="hidden logged-box">
+        <span id="fbUserLabel">Conectado</span>
+        <button id="btnFbLogout" class="btn-link danger-link">Desconectar</button>
+      </div>
+      <small id="fbFeedback" class="hint"></small>
+    </div>
+  </details>
+
+  <!-- ==================== MODO 1: RELATÓRIO 30h+ AUTOMÁTICO ==================== -->
+  <div id="panel30h">
+    <section class="card">
+      <h2>Sincronização Automática 30h+ (SC)</h2>
+
+      <label class="checkbox-row compact">
+        <input type="checkbox" id="syncToSheets" checked>
+        <span>Atualizar Planilha Google (4 abas + preservar <strong>Situação Real SC</strong>)</span>
+      </label>
+
+      <label class="checkbox-row">
+        <input type="checkbox" id="syncToFirebase" checked>
+        <span>Publicar Snapshot no Painel <strong>PRO Cloud Web</strong></span>
+      </label>
+
+      <label class="checkbox-row">
+        <input type="checkbox" id="useSmartItemCache" checked>
+        <span>Cache inteligente de itens (alta escala: 2.000 a 6.000+ pedidos)</span>
+      </label>
+
+      <div class="cache-row">
+        <small id="cacheCountLabel" class="hint compact-hint">Cache local: 0 pedidos memorizados</small>
+        <button id="btnClearItemCache" class="btn-link">Limpar cache</button>
+      </div>
+    </section>
+
+    <section class="card actions-card">
+      <div class="row-btns">
+        <button id="btnStart30h" class="btn-primary">⚡ Extrair 30h+ &amp; Sincronizar</button>
+        <button id="btnStop30h" class="btn-danger" disabled>Cancelar</button>
+      </div>
+
+      <div class="stage-banner" id="stage30hBanner">Aguardando início...</div>
+
+      <div class="timer-panel">
+        <div class="timer-box">
+          <span class="timer-label">Restante</span>
+          <strong class="timer-value highlight" id="t30Remaining">--:--</strong>
+        </div>
+        <div class="timer-box">
+          <span class="timer-label">Decorrido</span>
+          <strong class="timer-value" id="t30Elapsed">00:00</strong>
+        </div>
+        <div class="timer-box">
+          <span class="timer-label">Ritmo</span>
+          <strong class="timer-value" id="t30Rate">0/min</strong>
+        </div>
+      </div>
+
+      <div class="progress-wrap">
+        <div class="progress-bar" id="p30Bar"></div>
+      </div>
+      <div class="progress-header">
+        <span id="p30CacheTag" class="cache-tag">Cache 0ms: 0</span>
+        <span id="p30Progress">0 / 0 (0%)</span>
+      </div>
+
+      <!-- Resumo das 4 Abas Operacionais -->
+      <div class="tabs-preview-grid">
+        <div class="tab-kpi">
+          <span class="tk-label">ESTOQUE (SC)</span>
+          <strong class="tk-val text-blue" id="k30Estoque">0</strong>
+          <small class="tk-sub" id="k30EstoqueMix">PC: 0 • Avulso: 0 • Ret: 0</small>
+        </div>
+        <div class="tab-kpi">
+          <span class="tk-label">ANYMARKET</span>
+          <strong class="tk-val text-cyan" id="k30Any">0</strong>
+          <small class="tk-sub">Marketplaces SC</small>
+        </div>
+        <div class="tab-kpi">
+          <span class="tk-label">FLAGS</span>
+          <strong class="tk-val text-amber" id="k30Flags">0</strong>
+          <small class="tk-sub">Alertas de Cor SC</small>
+        </div>
+        <div class="tab-kpi">
+          <span class="tk-label">ATENDIMENTO</span>
+          <strong class="tk-val text-emerald" id="k30Atend">0</strong>
+          <small class="tk-sub">Retidos / Indisp.</small>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- ==================== MODO 2: CONSULTA MANUAL (LEGADO PRESERVADO) ==================== -->
+  <div id="panelManual" class="hidden">
+    <section class="card">
+      <h2>1. Intervalo de Pedidos (Planilha Aberta)</h2>
+      <button id="btnCaptureRange" class="btn-secondary full-width">
+        Capturar intervalo selecionado na planilha
+      </button>
+
+      <div class="grid-3">
+        <div class="field">
+          <label for="orderCol">Coluna</label>
+          <input type="text" id="orderCol" value="A" maxlength="3">
+        </div>
+        <div class="field">
+          <label for="startRow">Linha Inicial</label>
+          <input type="number" id="startRow" value="1" min="1">
+        </div>
+        <div class="field">
+          <label for="endRow">Linha Final</label>
+          <input type="number" id="endRow" placeholder="Última" min="1">
+        </div>
+      </div>
+
+      <label class="checkbox-row">
+        <input type="checkbox" id="ignoreHidden" checked>
+        <span>Ignorar linhas ocultas por filtro</span>
+      </label>
+    </section>
+
+    <section class="card">
+      <h2>2. Prioridades &amp; Gravação Manual</h2>
+
+      <div class="field">
+        <label for="writeMode">Onde inserir o resultado:</label>
+        <select id="writeMode">
+          <option value="row_first_blank">Primeira célula vazia à direita (por linha)</option>
+          <option value="aligned_blank_col">Primeira coluna livre à direita (alinhado)</option>
+          <option value="fixed_col">Coluna fixa (sem sobrescrever dados)</option>
+        </select>
+      </div>
+
+      <div class="field hidden" id="fixedColGroup">
+        <label for="targetCol">Letra da Coluna Destino:</label>
+        <input type="text" id="targetCol" value="B" maxlength="3">
+      </div>
+
+      <div class="priority-list">
+        <div class="priority-item">
+          <label class="checkbox-row compact">
+            <input type="checkbox" id="checkAnymarket" checked>
+            <span><strong class="tag-p1">1º Anymarket</strong></span>
+          </label>
+          <div class="field compact-field" id="anymarketLabelGroup">
+            <input type="text" id="labelAnymarket" value="Anymarket">
+          </div>
+        </div>
+
+        <div class="priority-item">
+          <label class="checkbox-row compact">
+            <input type="checkbox" id="checkFlags" checked>
+            <span><strong class="tag-p2">2º Flags</strong></span>
+          </label>
+        </div>
+
+        <div class="priority-item">
+          <label class="checkbox-row compact">
+            <input type="checkbox" id="checkPickup" checked>
+            <span><strong class="tag-p3">3º Retirada</strong></span>
+          </label>
+          <div class="field compact-field" id="pickupLabelGroup">
+            <input type="text" id="labelPickup" value="Retirada">
+          </div>
+        </div>
+
+        <div class="priority-item">
+          <div class="priority-title"><strong class="tag-p4">4º Montagem</strong></div>
+          <div class="grid-2">
+            <div class="field compact-field">
+              <label for="labelYes">COM montagem</label>
+              <input type="text" id="labelYes" value="PC">
+            </div>
+            <div class="field compact-field">
+              <label for="labelNo">SEM montagem</label>
+              <input type="text" id="labelNo" value="Avulso">
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="card actions-card">
+      <div class="row-btns">
+        <button id="btnStart" class="btn-primary">Iniciar Consulta Manual</button>
+        <button id="btnStop" class="btn-danger" disabled>Cancelar</button>
+      </div>
+
+      <div class="timer-panel">
+        <div class="timer-box">
+          <span class="timer-label">Tempo restante</span>
+          <strong class="timer-value highlight" id="timerRemaining">--:--</strong>
+        </div>
+        <div class="timer-box">
+          <span class="timer-label">Decorrido</span>
+          <strong class="timer-value" id="timerElapsed">00:00</strong>
+        </div>
+        <div class="timer-box">
+          <span class="timer-label">Ritmo</span>
+          <strong class="timer-value" id="timerRate">0/min</strong>
+        </div>
+      </div>
+
+      <div class="progress-wrap">
+        <div class="progress-bar" id="progressBar"></div>
+      </div>
+      <div class="progress-header">
+        <span id="statCache" class="cache-tag hidden">Cache: 0</span>
+        <span id="statProgress">0 / 0 (0%)</span>
+      </div>
+
+      <div class="stats-grid">
+        <span class="stat-pill stat-any">Anymarket: <strong id="statAnymarket">0</strong></span>
+        <span class="stat-pill stat-flag">Flags: <strong id="statFlag">0</strong></span>
+        <span class="stat-pill stat-pickup">Retirada: <strong id="statPickup">0</strong></span>
+        <span class="stat-pill stat-yes">PC: <strong id="statYes">0</strong></span>
+        <span class="stat-pill stat-no">Avulso: <strong id="statNo">0</strong></span>
+      </div>
+    </section>
+  </div>
+
+  <!-- Parâmetros Compartilhados do Motor & Regras -->
+  <details class="card">
+    <summary>🛠️ Motor Auto-Turbo, Flags &amp; Regras de Leitura</summary>
+    <div class="grid-2">
+      <div class="field">
+        <label for="concurrency">Velocidade (Workers GET)</label>
+        <select id="concurrency">
+          <option value="auto" selected>Auto-Turbo (1x–5x Adaptativo)</option>
+          <option value="1">1x (Conservador)</option>
+          <option value="2">2x (Equilibrado)</option>
+          <option value="3">3x (Rápido Fixo)</option>
+          <option value="4">4x (Alto Fixo)</option>
+          <option value="5">5x (Limite Seguro)</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="delayMs">Pausa mínima (ms)</label>
+        <input type="number" id="delayMs" value="25" min="0" max="5000">
+      </div>
+    </div>
+
+    <label class="checkbox-row hidden">
+      <input type="checkbox" id="directGetMode" checked>
+      <span>GET Direto</span>
+    </label>
+
+    <div class="field">
+      <label for="anymarketTerms">Termos Anymarket (separados por vírgula):</label>
+      <input type="text" id="anymarketTerms" value="anymarket">
+    </div>
+
+    <div class="field">
+      <label>Nomes das Flags na Planilha (IDs de Cor do ERP):</label>
+      <div class="flags-grid">
+        <div class="flag-row"><span class="swatch sw-8"></span><input type="text" id="flag_8" value="Azul"></div>
+        <div class="flag-row"><span class="swatch sw-9"></span><input type="text" id="flag_9" value="Vermelha"></div>
+        <div class="flag-row"><span class="swatch sw-2"></span><input type="text" id="flag_2" value="Amarela"></div>
+        <div class="flag-row"><span class="swatch sw-10"></span><input type="text" id="flag_10" value="Roxa"></div>
+        <div class="flag-row"><span class="swatch sw-7"></span><input type="text" id="flag_7" value="Azul Claro"></div>
+        <div class="flag-row"><span class="swatch sw-5"></span><input type="text" id="flag_5" value="Rosa"></div>
+        <div class="flag-row"><span class="swatch sw-4"></span><input type="text" id="flag_4" value="Marrom"></div>
+        <div class="flag-row"><span class="swatch sw-3"></span><input type="text" id="flag_3" value="Laranja"></div>
+        <div class="flag-row"><span class="swatch sw-1"></span><input type="text" id="flag_1" value="Verde"></div>
+      </div>
+    </div>
+
+    <div class="field">
+      <label for="pickupTerms">Termos de Retirada em "Tipo Frete":</label>
+      <input type="text" id="pickupTerms" value="retirada cd joinville/sc, retirada no local, retirada">
+    </div>
+
+    <div class="field">
+      <label for="includeTerms">Termos válidos de Montagem (PC):</label>
+      <input type="text" id="includeTerms" value="montagem">
+    </div>
+    <div class="field">
+      <label for="excludeTerms">Termos ignorados na Montagem (Avulso):</label>
+      <textarea id="excludeTerms" rows="2">montar em casa, monte em casa, sem montagem, nao montar, desmontado, em sua caixa</textarea>
+    </div>
+  </details>
+
+  <!-- Saúde do ERP + Log Único -->
+  <section class="card">
+    <div class="health-bar" style="margin-top:0;">
+      <span class="health-left">
+        <span class="dot" id="dotHealth"></span>
+        <span id="txtHealth">Saúde ERP: Aguardando</span>
+      </span>
+      <span class="health-right" id="txtFlow">GET-Only</span>
+    </div>
+    <div id="logBox" class="log-box"></div>
+  </section>
+
+  <script src="sidepanel.js"></script>
 </body>
 </html>

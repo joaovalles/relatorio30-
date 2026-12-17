@@ -1,1869 +1,1496 @@
 // ============================================================================
-// PRO CLOUD — COLETOR ERP 30h+ & SHEETS (v2.0 ALTA ESCALA 6.000+)
-// Blindagem Estrita: 100% GET-Only em memória (DOMParser). Zero cliques no ERP.
+// PRO CLOUD v9 — INTELIGÊNCIA OPERACIONAL 30h+ (ALTA ESCALA 6.000+ PEDIDOS)
+// Compatível com Snapshots Sharded (Extensão v2.0), Legado e RELATÓRIO 30+.xlsx
 // ============================================================================
+
+import { initializeApp } from "https://www.gstatic.com/firebasejs/12.17.1/firebase-app.js";
+import {
+    getFirestore, collection, doc, setDoc, getDocs, deleteDoc, query, orderBy, limit
+} from "https://www.gstatic.com/firebasejs/12.17.1/firebase-firestore.js";
+import {
+    getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut, updatePassword
+} from "https://www.gstatic.com/firebasejs/12.17.1/firebase-auth.js";
 
 const DEFAULT_GAS_URL =
-  "https://script.google.com/a/macros/terabyteshop.com.br/s/AKfycbwhhFdNlynO5mayMONyyf8hfJsuNLwOtJq502YVqXYBQ5CiLynBI0rbV1WXRSsiJdSLAg/exec";
+    "https://script.google.com/a/macros/terabyteshop.com.br/s/AKfycbwhhFdNlynO5mayMONyyf8hfJsuNLwOtJq502YVqXYBQ5CiLynBI0rbV1WXRSsiJdSLAg/exec";
 
-const FIREBASE_API_KEY = "AIzaSyA20u249HTh7osBExNRznpd6UmQzqmTZRY";
-const FIREBASE_PROJECT_ID = "relatorio-30h";
-
-const ERP_30H_BASE_URL =
-  "https://www.terabyteshop.com.br/manager/pedido_lista_v3.php?pesq_pessoatipo=&tipo=2&pesq_parado=30&pesq_inicio=&pesq_final=&rodou=s&pesq_pedido=&pesq_carrinho=&pesq_nome=&pesq_email=&pesq_semimpressao=&vencidos=";
-
-const DEFAULT_FLAGS = {
-  "8": "Azul",
-  "9": "Vermelha",
-  "2": "Amarela",
-  "10": "Roxa",
-  "7": "Azul Claro",
-  "5": "Rosa",
-  "4": "Marrom",
-  "3": "Laranja",
-  "1": "Verde"
+const firebaseConfig = {
+    apiKey: "AIzaSyA20u249HTh7osBExNRznpd6UmQzqmTZRY",
+    authDomain: "relatorio-30h.firebaseapp.com",
+    projectId: "relatorio-30h",
+    storageBucket: "relatorio-30h.firebasestorage.app",
+    messagingSenderId: "315379117754",
+    appId: "1:315379117754:web:e1847977fc374239575c83",
+    measurementId: "G-G0PKYYG4JL"
 };
 
-const FLAG_IDS = ["8", "9", "2", "10", "7", "5", "4", "3", "1"];
+const app = initializeApp(firebaseConfig);
+const db = getFirestore(app);
+const auth = getAuth(app);
+const reportsCollection = collection(db, "relatorios");
 
-// Mapeamento oficial de status (SC) entre Estoque SC e Atendimento
-const TABLE_CONFIG_30H = [
-  { status: "FATURADO (SC)", setor: "ESTOQUE SC" },
-  { status: "EM SEPARAÇÃO (SC)", setor: "ESTOQUE SC" },
-  { status: "AGUARDANDO COLETA (SC)", setor: "ESTOQUE SC" },
-  { status: "VERIFICADO (SC)", setor: "ESTOQUE SC" },
-  { status: "HD BRASIL ESTÁ MONTANDO SUA MÁQUINA (SC)", setor: "ESTOQUE SC" },
-  { status: "PAGAMENTO APROVADO (SC)", setor: "ESTOQUE SC" },
-  { status: "EM PROCESSAMENTO (SC)", setor: "ESTOQUE SC" },
-  { status: "PENDENTE TROCA (SC)", setor: "ESTOQUE SC" },
-  { status: "AGUARDANDO REVISÃO (SC)", setor: "ATENDIMENTO" },
-  { status: "RETIDO (SC)", setor: "ATENDIMENTO" },
-  { status: "AGUARDANDO DISPONIBILIDADE (SC)", setor: "ATENDIMENTO" },
-  { status: "INCOMPATÍVEL (SC)", setor: "ATENDIMENTO" },
-  { status: "PENDENTE REEMBOLSO (SC)", setor: "ATENDIMENTO" }
+if (typeof Chart !== "undefined") {
+    Chart.defaults.font.family = "'Inter', sans-serif";
+    Chart.defaults.color = "#64748b";
+}
+
+const $ = (id) => document.getElementById(id);
+
+function esc(str) {
+    return String(str ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+}
+
+const listaChavesPedido = [
+    "pedido", "idvenda", "id_venda", "id venda", "número do pedido", "numero do pedido", "nº pedido"
 ];
 
-const MAX_ITEM_CACHE_ENTRIES = 12000;
+const tableConfig = [
+    { status: "FATURADO (SC)", setor: "ESTOQUE SC" },
+    { status: "EM SEPARAÇÃO (SC)", setor: "ESTOQUE SC" },
+    { status: "AGUARDANDO COLETA (SC)", setor: "ESTOQUE SC" },
+    { status: "VERIFICADO (SC)", setor: "ESTOQUE SC" },
+    { status: "HD BRASIL ESTÁ MONTANDO SUA MÁQUINA (SC)", setor: "ESTOQUE SC" },
+    { status: "PAGAMENTO APROVADO (SC)", setor: "ESTOQUE SC" },
+    { status: "EM PROCESSAMENTO (SC)", setor: "ESTOQUE SC" },
+    { status: "PENDENTE TROCA (SC)", setor: "ESTOQUE SC" },
+    { status: "AGUARDANDO REVISÃO (SC)", setor: "ATENDIMENTO" },
+    { status: "RETIDO (SC)", setor: "ATENDIMENTO" },
+    { status: "AGUARDANDO DISPONIBILIDADE (SC)", setor: "ATENDIMENTO" },
+    { status: "INCOMPATÍVEL (SC)", setor: "ATENDIMENTO" },
+    { status: "PENDENTE REEMBOLSO (SC)", setor: "ATENDIMENTO" }
+];
+
+const PAGE_SIZE = 100;
 const FIRESTORE_CHUNK_SIZE = 1500;
-const SHEETS_CHUNK_THRESHOLD = 2200; // Acima disso, grava no Sheets em blocos seguros
 
-let state = {
-  running: false,
-  cancelRequested: false,
-  activeMode: "30h",
-  sheetTabId: null,
-  openSpreadsheetId: null,
-  fixedReportSpreadsheetId: null,
-  gid: "0",
-  erpTabId: null,
-  fbAuth: null // { email, idToken, refreshToken, expiresAt }
-};
+// Estado Global de Alta Escala
+let allOrders = [];
+let filteredOrders = [];
+let currentCounts = {};
+let statusBreakdowns = {};
+let historyCache = [];
+let activeReportMeta = null;
+let manualFeedbackMap = {}; // { [orderId]: { tab, nota, obs } }
+let activeQueuePill = "ALL";
+let currentPage = 1;
+let currentTeamMessage = "";
 
-const el = (id) => document.getElementById(id);
+// Instâncias Chart.js
+let chartTrendHistory = null;
+let chartStatusStacked = null;
+let chartAging = null;
+let chartQueueDoughnut = null;
 
-let logQueue = [];
-let logFlushScheduled = false;
+// ============================================================================
+// AUTENTICAÇÃO & INICIALIZAÇÃO AUTOMÁTICA
+// ============================================================================
 
-document.addEventListener("DOMContentLoaded", async () => {
-  await loadSavedConfig();
-  await refreshItemCacheCounter();
-  await checkConnections();
+async function fazerLogin() {
+    const email = $("emailInput").value.trim();
+    const pass = $("passwordInput").value;
+    const btn = $("btnLogin");
+    const errBox = $("loginError");
 
-  el("tabBtn30h").addEventListener("click", () => switchMode("30h"));
-  el("tabBtnManual").addEventListener("click", () => switchMode("manual"));
+    if (!email || !pass) {
+        errBox.innerText = "Preencha seu e-mail corporativo e senha.";
+        errBox.classList.remove("hidden");
+        return;
+    }
 
-  el("btnRefreshStatus").addEventListener("click", checkConnections);
-  el("btnUseOpenSheet").addEventListener("click", captureOpenSheetAsOfficial);
-  el("btnSaveGas").addEventListener("click", saveAndTestConnector);
+    btn.innerText = "Autenticando...";
+    btn.disabled = true;
+    errBox.classList.add("hidden");
 
-  el("btnFbLogin").addEventListener("click", loginFirebase);
-  el("btnFbLogout").addEventListener("click", logoutFirebase);
+    try {
+        await signInWithEmailAndPassword(auth, email, pass);
+    } catch (error) {
+        console.error("Erro Firebase Auth:", error);
+        const code = error && error.code ? error.code : "";
+        if (code === "auth/invalid-credential" || code === "auth/wrong-password" || code === "auth/user-not-found") {
+            errBox.innerText = "Credenciais inválidas. Verifique e-mail e senha.";
+        } else if (code === "auth/too-many-requests") {
+            errBox.innerText = "Muitas tentativas seguidas. Aguarde alguns instantes e tente novamente.";
+        } else {
+            errBox.innerText = `Falha na autenticação (${code || error.message || "verifique restrições da API Key"}).`;
+        }
+        errBox.classList.remove("hidden");
+    } finally {
+        btn.innerText = "Entrar no Sistema";
+        btn.disabled = false;
+    }
+}
 
-  el("btnClearItemCache").addEventListener("click", clearItemCache);
-  el("btnStart30h").addEventListener("click", start30hFullSync);
-  el("btnStop30h").addEventListener("click", requestCancel);
+window.fazerLogin = fazerLogin;
 
-  // Eventos do modo manual preservado
-  el("btnCaptureRange").addEventListener("click", captureSheetRange);
-  el("writeMode").addEventListener("change", toggleFixedCol);
-  el("checkAnymarket").addEventListener("change", togglePriorityInputs);
-  el("checkPickup").addEventListener("change", togglePriorityInputs);
-  el("btnStart").addEventListener("click", startManualConsultation);
-  el("btnStop").addEventListener("click", requestCancel);
+// Vincula eventos de login diretamente no módulo para evitar condição de corrida no carregamento
+if ($("btnLogin")) $("btnLogin").addEventListener("click", fazerLogin);
+if ($("emailInput")) {
+    $("emailInput").addEventListener("keydown", (e) => {
+        if (e.key === "Enter") fazerLogin();
+    });
+}
+if ($("passwordInput")) {
+    $("passwordInput").addEventListener("keydown", (e) => {
+        if (e.key === "Enter") fazerLogin();
+    });
+}
+
+onAuthStateChanged(auth, async (user) => {
+    if (user) {
+        $("loginScreen").classList.add("hidden");
+        $("top-nav").classList.remove("hidden");
+        $("mainContainer").classList.remove("hidden");
+        loadLocalIntegrationPrefs();
+        await fetchHistoryFromFirebase(true);
+    } else {
+        $("loginScreen").classList.remove("hidden");
+        $("top-nav").classList.add("hidden");
+        $("mainContainer").classList.add("hidden");
+    }
 });
 
-function switchMode(mode) {
-  if (state.running) return;
-  state.activeMode = mode;
-  const is30h = mode === "30h";
-  el("tabBtn30h").classList.toggle("active", is30h);
-  el("tabBtnManual").classList.toggle("active", !is30h);
-  el("panel30h").classList.toggle("hidden", !is30h);
-  el("panelManual").classList.toggle("hidden", is30h);
-}
-
-function requestCancel() {
-  state.cancelRequested = true;
-  appendLog("Cancelamento solicitado... interrompendo fila com segurança.", "log-info");
-}
-
-function toggleFixedCol() {
-  const isFixed = el("writeMode").value === "fixed_col";
-  el("fixedColGroup").classList.toggle("hidden", !isFixed);
-}
-
-function togglePriorityInputs() {
-  el("anymarketLabelGroup").classList.toggle("hidden", !el("checkAnymarket").checked);
-  el("pickupLabelGroup").classList.toggle("hidden", !el("checkPickup").checked);
-}
-
-function extractSpreadsheetId(inputStr) {
-  const clean = String(inputStr || "").trim();
-  if (!clean) return null;
-  const matchUrl = clean.match(/\/spreadsheets\/d\/([a-zA-Z0-9-_]+)/);
-  if (matchUrl) return matchUrl[1];
-  if (/^[a-zA-Z0-9-_]{20,}$/.test(clean)) return clean;
-  return null;
-}
-
-function parseSheetUrl(url) {
-  const idMatch = url.match(/\/spreadsheets\/d\/([a-zA-Z0-9-_]+)/);
-  const gidMatch = url.match(/[?#&]gid=(\d+)/);
-  return {
-    spreadsheetId: idMatch ? idMatch[1] : null,
-    gid: gidMatch ? gidMatch[1] : "0"
-  };
-}
-
-function formatDuration(totalSeconds) {
-  const sec = Math.max(0, Math.floor(totalSeconds));
-  const hours = Math.floor(sec / 3600);
-  const minutes = Math.floor((sec % 3600) / 60);
-  const seconds = sec % 60;
-  const mm = String(minutes).padStart(2, "0");
-  const ss = String(seconds).padStart(2, "0");
-  return hours > 0 ? `${String(hours).padStart(2, "0")}:${mm}:${ss}` : `${mm}:${ss}`;
-}
-
-function getFlagMapFromInputs() {
-  const map = {};
-  for (const id of FLAG_IDS) {
-    const input = el(`flag_${id}`);
-    map[id] = (input && input.value.trim()) ? input.value.trim() : DEFAULT_FLAGS[id];
-  }
-  return map;
-}
-
-function normalizeText(str) {
-  return String(str || "")
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .toLowerCase()
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-// ============================================================================
-// CONFIGURAÇÃO & ARMAZENAMENTO LOCAL
-// ============================================================================
-
-async function loadSavedConfig() {
-  const data = await chrome.storage.local.get([
-    "gasUrl", "gasUrlV2Migrated", "reportSheetInput",
-    "syncToSheets", "syncToFirebase", "useSmartItemCache", "fbAuth",
-    "orderCol", "writeMode", "targetCol",
-    "checkAnymarket", "labelAnymarket", "anymarketTerms",
-    "checkFlags", "flagLabels", "flagsV2CleanMigrated",
-    "checkPickup", "labelPickup", "pickupTerms",
-    "labelYes", "labelNo", "includeTerms", "excludeTerms",
-    "delayMs", "concurrency"
-  ]);
-
-  if (!data.gasUrlV2Migrated || !data.gasUrl) {
-    el("gasUrl").value = DEFAULT_GAS_URL;
-    await chrome.storage.local.set({ gasUrl: DEFAULT_GAS_URL, gasUrlV2Migrated: true });
-  } else {
-    el("gasUrl").value = data.gasUrl;
-  }
-
-  if (data.reportSheetInput) {
-    el("reportSheetInput").value = data.reportSheetInput;
-    state.fixedReportSpreadsheetId = extractSpreadsheetId(data.reportSheetInput);
-  }
-
-  if (typeof data.syncToSheets === "boolean") el("syncToSheets").checked = data.syncToSheets;
-  if (typeof data.syncToFirebase === "boolean") el("syncToFirebase").checked = data.syncToFirebase;
-  if (typeof data.useSmartItemCache === "boolean") el("useSmartItemCache").checked = data.useSmartItemCache;
-
-  if (data.fbAuth && data.fbAuth.refreshToken) {
-    state.fbAuth = data.fbAuth;
-  }
-  renderFirebaseAuthState();
-
-  // Abre o painel de conexões automaticamente apenas se faltar planilha fixa ou login Firebase
-  el("connectorDetails").open = !state.fixedReportSpreadsheetId || !state.fbAuth;
-
-  if (data.orderCol) el("orderCol").value = data.orderCol;
-  if (data.writeMode) el("writeMode").value = data.writeMode;
-  if (data.targetCol) el("targetCol").value = data.targetCol;
-
-  if (typeof data.checkAnymarket === "boolean") el("checkAnymarket").checked = data.checkAnymarket;
-  if (data.labelAnymarket) el("labelAnymarket").value = data.labelAnymarket;
-  if (data.anymarketTerms) el("anymarketTerms").value = data.anymarketTerms;
-
-  if (typeof data.checkFlags === "boolean") el("checkFlags").checked = data.checkFlags;
-  const savedFlags = data.flagLabels || {};
-  for (const id of FLAG_IDS) {
-    const rawSaved = savedFlags[id] || DEFAULT_FLAGS[id];
-    // Limpa prefixo antigo "Flag " para bater com o padrão da aba FLAGS ("Vermelha", "Amarela", "Azul")
-    el(`flag_${id}`).value = data.flagsV2CleanMigrated ? rawSaved : rawSaved.replace(/^Flag\s+/i, "");
-  }
-  if (!data.flagsV2CleanMigrated) {
-    await chrome.storage.local.set({ flagLabels: getFlagMapFromInputs(), flagsV2CleanMigrated: true });
-  }
-
-  if (typeof data.checkPickup === "boolean") el("checkPickup").checked = data.checkPickup;
-  if (data.labelPickup) el("labelPickup").value = data.labelPickup;
-  if (data.pickupTerms) el("pickupTerms").value = data.pickupTerms;
-
-  if (data.labelYes) el("labelYes").value = data.labelYes;
-  if (data.labelNo) el("labelNo").value = data.labelNo;
-  if (data.includeTerms) el("includeTerms").value = data.includeTerms;
-  if (data.excludeTerms) el("excludeTerms").value = data.excludeTerms;
-
-  if (typeof data.delayMs === "number") el("delayMs").value = data.delayMs;
-  if (data.concurrency) el("concurrency").value = String(data.concurrency);
-
-  toggleFixedCol();
-  togglePriorityInputs();
-}
-
-async function saveCurrentPreferences() {
-  const rawConc = el("concurrency").value;
-  const concValue = rawConc === "auto" ? "auto" : String(Math.min(5, Math.max(1, Number(rawConc) || 3)));
-  const sheetInput = el("reportSheetInput").value.trim();
-  state.fixedReportSpreadsheetId = extractSpreadsheetId(sheetInput);
-
-  await chrome.storage.local.set({
-    gasUrl: el("gasUrl").value.trim() || DEFAULT_GAS_URL,
-    gasUrlV2Migrated: true,
-    reportSheetInput: sheetInput,
-    syncToSheets: el("syncToSheets").checked,
-    syncToFirebase: el("syncToFirebase").checked,
-    useSmartItemCache: el("useSmartItemCache").checked,
-    orderCol: el("orderCol").value.trim().toUpperCase() || "A",
-    writeMode: el("writeMode").value,
-    targetCol: el("targetCol").value.trim().toUpperCase() || "B",
-    checkAnymarket: el("checkAnymarket").checked,
-    labelAnymarket: el("labelAnymarket").value,
-    anymarketTerms: el("anymarketTerms").value,
-    checkFlags: el("checkFlags").checked,
-    flagLabels: getFlagMapFromInputs(),
-    flagsV2CleanMigrated: true,
-    checkPickup: el("checkPickup").checked,
-    labelPickup: el("labelPickup").value,
-    pickupTerms: el("pickupTerms").value,
-    labelYes: el("labelYes").value,
-    labelNo: el("labelNo").value,
-    includeTerms: el("includeTerms").value,
-    excludeTerms: el("excludeTerms").value,
-    delayMs: Math.max(0, Number(el("delayMs").value) || 0),
-    concurrency: concValue
-  });
-}
-
-async function captureOpenSheetAsOfficial() {
-  await checkConnections();
-  if (!state.openSpreadsheetId) {
-    el("gasFeedback").textContent = "Abra a planilha RELATÓRIO 30+ em uma aba do Chrome primeiro.";
-    return;
-  }
-  el("reportSheetInput").value = state.openSpreadsheetId;
-  state.fixedReportSpreadsheetId = state.openSpreadsheetId;
-  await saveCurrentPreferences();
-  await checkConnections();
-  el("gasFeedback").textContent = `ID da planilha fixado: ${state.fixedReportSpreadsheetId.slice(0, 14)}...`;
-}
-
-async function checkConnections() {
-  if (state.running) return;
-
-  const tabs = await chrome.tabs.query({});
-  const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
-
-  // 1. Verifica ERP
-  const erpTab = tabs.find((t) => t.url && t.url.includes("terabyteshop.com.br/"));
-  if (erpTab) {
-    state.erpTabId = erpTab.id;
-    el("dotErp").className = "dot ok";
-    el("txtErp").textContent = "ERP conectado (leitura passiva pronta)";
-  } else {
-    state.erpTabId = null;
-    el("dotErp").className = "dot err";
-    el("txtErp").textContent = "Abra e faça login no ERP Terabyte";
-  }
-
-  // 2. Verifica Planilha (Fixa ou Aberta)
-  let sheetTab = null;
-  if (activeTab && activeTab.url && activeTab.url.includes("docs.google.com/spreadsheets/d/")) {
-    sheetTab = activeTab;
-  } else {
-    sheetTab = tabs.find((t) => t.url && t.url.includes("docs.google.com/spreadsheets/d/"));
-  }
-
-  if (sheetTab) {
-    const parsed = parseSheetUrl(sheetTab.url);
-    state.sheetTabId = sheetTab.id;
-    state.openSpreadsheetId = parsed.spreadsheetId;
-    state.gid = parsed.gid;
-  } else {
-    state.sheetTabId = null;
-    state.openSpreadsheetId = null;
-  }
-
-  const target30hSheet = state.fixedReportSpreadsheetId || state.openSpreadsheetId;
-  if (state.fixedReportSpreadsheetId) {
-    el("dotSheets").className = "dot ok";
-    el("txtSheets").textContent = "Planilha 30+ fixada (pronta s/ abrir aba)";
-  } else if (target30hSheet) {
-    el("dotSheets").className = "dot warn";
-    el("txtSheets").textContent = `Planilha aberta detectada (clique 'Usar Aberta' p/ fixar)`;
-  } else {
-    el("dotSheets").className = "dot err";
-    el("txtSheets").textContent = "Fixe o link da planilha RELATÓRIO 30+ em Conexões";
-  }
-
-  // 3. Verifica Firebase PRO Cloud
-  if (state.fbAuth && state.fbAuth.email) {
-    el("dotCloud").className = "dot ok";
-    el("txtCloud").textContent = `PRO Cloud: ${state.fbAuth.email}`;
-  } else {
-    el("dotCloud").className = "dot warn";
-    el("txtCloud").textContent = "PRO Cloud: Faça login 1x em Conexões";
-  }
-}
-
-// ============================================================================
-// CACHE PERSISTENTE DE ITENS (PC / AVULSO / RETIRADA) P/ 6.000+ PEDIDOS
-// ============================================================================
-
-async function loadItemCacheMap() {
-  const data = await chrome.storage.local.get(["orderItemCacheV2"]);
-  const raw = data.orderItemCacheV2 || {};
-  return new Map(Object.entries(raw));
-}
-
-async function saveItemCacheMap(cacheMap) {
-  // Mantém os últimos MAX_ITEM_CACHE_ENTRIES pedidos (por ID numérico mais recente)
-  let entries = Array.from(cacheMap.entries());
-  if (entries.length > MAX_ITEM_CACHE_ENTRIES) {
-    entries.sort((a, b) => Number(b[0]) - Number(a[0]));
-    entries = entries.slice(0, MAX_ITEM_CACHE_ENTRIES);
-  }
-  const obj = Object.fromEntries(entries);
-  await chrome.storage.local.set({ orderItemCacheV2: obj });
-  el("cacheCountLabel").textContent = `Cache local: ${entries.length.toLocaleString("pt-BR")} pedidos memorizados`;
-}
-
-async function refreshItemCacheCounter() {
-  const map = await loadItemCacheMap();
-  el("cacheCountLabel").textContent = `Cache local: ${map.size.toLocaleString("pt-BR")} pedidos memorizados`;
-}
-
-async function clearItemCache() {
-  if (state.running) return;
-  await chrome.storage.local.remove(["orderItemCacheV2"]);
-  await refreshItemCacheCounter();
-  appendLog("Cache local de itens limpo com sucesso.", "log-info");
-}
-
-// ============================================================================
-// FIREBASE AUTH & FIRESTORE SHARDED REST CLIENT (MV3 SAFE)
-// ============================================================================
-
-function renderFirebaseAuthState() {
-  const logged = Boolean(state.fbAuth && state.fbAuth.email);
-  el("fbLoggedOutBox").classList.toggle("hidden", logged);
-  el("fbLoggedInBox").classList.toggle("hidden", !logged);
-  if (logged) {
-    el("fbUserLabel").textContent = `✓ ${state.fbAuth.email}`;
-  }
-}
-
-async function loginFirebase() {
-  const email = el("fbEmail").value.trim();
-  const password = el("fbPass").value;
-  if (!email || !password) {
-    el("fbFeedback").textContent = "Informe e-mail e senha do PRO Cloud.";
-    return;
-  }
-
-  el("fbFeedback").textContent = "Autenticando no Firebase...";
-  try {
-    const resp = await fetch(
-      `https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${FIREBASE_API_KEY}`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, password, returnSecureToken: true })
-      }
-    );
-    const json = await resp.json();
-    if (!resp.ok || json.error) {
-      throw new Error(json.error?.message || "Credenciais inválidas.");
-    }
-
-    state.fbAuth = {
-      email: json.email,
-      idToken: json.idToken,
-      refreshToken: json.refreshToken,
-      expiresAt: Date.now() + (Number(json.expiresIn || 3600) - 120) * 1000
-    };
-    await chrome.storage.local.set({ fbAuth: state.fbAuth });
-    el("fbPass").value = "";
-    el("fbFeedback").textContent = "Conectado ao Firebase PRO Cloud!";
-    renderFirebaseAuthState();
-    await checkConnections();
-  } catch (err) {
-    el("fbFeedback").textContent = `Erro no login: ${err.message}`;
-  }
-}
-
-async function logoutFirebase() {
-  state.fbAuth = null;
-  await chrome.storage.local.remove(["fbAuth"]);
-  renderFirebaseAuthState();
-  el("fbFeedback").textContent = "Sessão Firebase desconectada.";
-  await checkConnections();
-}
-
-async function getValidFirebaseToken() {
-  if (!state.fbAuth || !state.fbAuth.refreshToken) {
-    throw new Error("Conecte sua conta PRO Cloud em 'Conexões' para publicar no painel web.");
-  }
-  if (state.fbAuth.idToken && Date.now() < (state.fbAuth.expiresAt || 0)) {
-    return state.fbAuth.idToken;
-  }
-
-  const resp = await fetch(
-    `https://securetoken.googleapis.com/v1/token?key=${FIREBASE_API_KEY}`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        grant_type: "refresh_token",
-        refresh_token: state.fbAuth.refreshToken
-      }).toString()
-    }
-  );
-  const json = await resp.json();
-  if (!resp.ok || !json.id_token) {
-    throw new Error("Sessão Firebase expirada. Reconecte em 'Conexões'.");
-  }
-
-  state.fbAuth.idToken = json.id_token;
-  state.fbAuth.refreshToken = json.refresh_token || state.fbAuth.refreshToken;
-  state.fbAuth.expiresAt = Date.now() + (Number(json.expires_in || 3600) - 120) * 1000;
-  await chrome.storage.local.set({ fbAuth: state.fbAuth });
-  return state.fbAuth.idToken;
-}
-
-function toFirestoreValue(val) {
-  if (val === null || val === undefined) return { nullValue: null };
-  if (typeof val === "boolean") return { booleanValue: val };
-  if (typeof val === "number") {
-    if (!Number.isFinite(val)) return { integerValue: "0" };
-    return Number.isInteger(val) ? { integerValue: String(val) } : { doubleValue: val };
-  }
-  if (typeof val === "string") return { stringValue: val };
-  if (Array.isArray(val)) {
-    return { arrayValue: { values: val.map(toFirestoreValue) } };
-  }
-  if (typeof val === "object") {
-    return { mapValue: { fields: toFirestoreFields(val) } };
-  }
-  return { stringValue: String(val) };
-}
-
-function toFirestoreFields(obj) {
-  const fields = {};
-  for (const [k, v] of Object.entries(obj)) {
-    if (v !== undefined) fields[k] = toFirestoreValue(v);
-  }
-  return fields;
-}
-
-async function publishShardedSnapshotToFirebase(snapshotMeta, ordersList) {
-  const token = await getValidFirebaseToken();
-  const reportId = `rep_${snapshotMeta.timestamp}`;
-  const baseDocsUrl = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents`;
-
-  // Divide os pedidos em blocos de 1.500 (~420 KB/doc, imune ao limite de 1 MiB e de 20.000 índices do Firestore)
-  const chunks = [];
-  for (let i = 0; i < ordersList.length; i += FIRESTORE_CHUNK_SIZE) {
-    chunks.push(ordersList.slice(i, i + FIRESTORE_CHUNK_SIZE));
-  }
-
-  const masterDoc = {
-    schemaVersion: 8,
-    timestamp: snapshotMeta.timestamp,
-    dateLabel: snapshotMeta.dateLabel,
-    total: snapshotMeta.total,
-    createdBy: state.fbAuth.email,
-    spreadsheetId: snapshotMeta.spreadsheetId || "",
-    spreadsheetUrl: snapshotMeta.spreadsheetUrl || "",
-    gasUrl: snapshotMeta.gasUrl || "",
-    chunkCount: chunks.length,
-    counts: snapshotMeta.counts,
-    summaryJson: JSON.stringify(snapshotMeta.summary)
-  };
-
-  // 1. Grava documento mestre em relatorios/{reportId}
-  const masterResp = await fetch(`${baseDocsUrl}/relatorios?documentId=${reportId}`, {
-    method: "POST",
-    headers: {
-      "Authorization": `Bearer ${token}`,
-      "Content-Type": "application/json"
-    },
-    body: JSON.stringify({ fields: toFirestoreFields(masterDoc) })
-  });
-
-  if (!masterResp.ok) {
-    const errTxt = await masterResp.text();
-    throw new Error(`Falha ao gravar cabeçalho no Firestore (${masterResp.status}): ${errTxt.slice(0, 120)}`);
-  }
-
-  // 2. Grava os lotes em paralelo (relatorios/{reportId}/lotes/lote_N)
-  await Promise.all(
-    chunks.map(async (chunkItems, idx) => {
-      const chunkDoc = {
-        idx,
-        count: chunkItems.length,
-        payloadJson: JSON.stringify(chunkItems)
-      };
-      const cResp = await fetch(`${baseDocsUrl}/relatorios/${reportId}/lotes?documentId=lote_${idx}`, {
-        method: "POST",
-        headers: {
-          "Authorization": `Bearer ${token}`,
-          "Content-Type": "application/json"
-        },
-        body: JSON.stringify({ fields: toFirestoreFields(chunkDoc) })
-      });
-      if (!cResp.ok) {
-        throw new Error(`Falha ao gravar lote_${idx} no Firestore (${cResp.status})`);
-      }
-    })
-  );
-
-  return { reportId, chunkCount: chunks.length };
-}
-
-// ============================================================================
-// CONECTOR GOOGLE APPS SCRIPT (COM CREDENCIAIS DE WORKSPACE & CHUNKING)
-// ============================================================================
-
-async function callSheetsConnector(payload) {
-  const gasUrl = el("gasUrl").value.trim() || DEFAULT_GAS_URL;
-  if (!gasUrl) throw new Error("Informe a URL do Conector Google Apps Script.");
-
-  let resp = await fetch(gasUrl, {
-    method: "POST",
-    credentials: "include",
-    headers: { "Content-Type": "text/plain;charset=utf-8" },
-    body: JSON.stringify(payload)
-  });
-
-  let text = await resp.text();
-  if (text.trim().startsWith("<")) {
-    const encoded = encodeURIComponent(JSON.stringify(payload));
-    if (encoded.length < 7000) {
-      resp = await fetch(`${gasUrl}?payload=${encoded}`, {
-        method: "GET",
-        credentials: "include"
-      });
-      text = await resp.text();
-    } else {
-      throw new Error(
-        "O Apps Script pediu autenticação de domínio. Verifique se implantou como 'Qualquer pessoa na Terabyteshop' ou 'Qualquer pessoa' e se está logado no Google no Chrome."
-      );
-    }
-  }
-
-  let json;
-  try {
-    json = JSON.parse(text);
-  } catch (_e) {
-    throw new Error("Resposta inválida do Conector Sheets. Verifique a implantação da Nova Versão.");
-  }
-
-  if (!json.ok) throw new Error(json.error || "Erro no Conector Sheets.");
-  return json;
-}
-
-async function saveAndTestConnector() {
-  if (state.running) return;
-  el("gasFeedback").textContent = "Salvando e testando conexão...";
-  try {
-    await saveCurrentPreferences();
-    await checkConnections();
-    const targetSheetId = state.fixedReportSpreadsheetId || state.openSpreadsheetId;
-    if (!targetSheetId) {
-      el("gasFeedback").textContent = "URL salva! Cole o link da planilha RELATÓRIO 30+ acima para testar.";
-      return;
-    }
-    const res = await callSheetsConnector({
-      action: "ping",
-      spreadsheetId: targetSheetId,
-      gid: state.gid
+window.fazerLogout = function () {
+    signOut(auth).then(() => {
+        $("emailInput").value = "";
+        $("passwordInput").value = "";
     });
-    const apiMode = res.batchApiEnabled ? "Sheets API Batch Ativa" : "Modo Padrão";
-    el("gasFeedback").textContent = `✓ Conectado: "${res.spreadsheetTitle}" (${apiMode})`;
-  } catch (err) {
-    el("gasFeedback").textContent = "Erro: " + err.message;
-  }
+};
+
+window.alterarSenha = async function () {
+    const newPass = $("newPasswordInput").value;
+    const confirmPass = $("confirmPasswordInput").value;
+    const msg = $("passwordMsg");
+    msg.classList.remove("hidden", "text-rose-600", "text-emerald-600");
+
+    if (!newPass || newPass.length < 6) {
+        msg.innerText = "A senha deve ter no mínimo 6 caracteres.";
+        msg.classList.add("text-rose-600");
+        return;
+    }
+    if (newPass !== confirmPass) {
+        msg.innerText = "As senhas não coincidem.";
+        msg.classList.add("text-rose-600");
+        return;
+    }
+
+    if (auth.currentUser) {
+        try {
+            await updatePassword(auth.currentUser, newPass);
+            msg.innerText = "✓ Senha atualizada com sucesso!";
+            msg.classList.add("text-emerald-600");
+            $("newPasswordInput").value = "";
+            $("confirmPasswordInput").value = "";
+        } catch (_error) {
+            msg.innerText = "Sessão expirada. Faça login novamente para alterar a senha.";
+            msg.classList.add("text-rose-600");
+        }
+    }
+};
+
+window.switchTab = function (tabId) {
+    ["tab-analise", "tab-historico", "tab-conta"].forEach((id) => $(id).classList.add("hidden"));
+    const inactiveNav = "px-3.5 py-1.5 rounded-lg text-xs font-semibold text-slate-300 hover:text-white hover:bg-slate-700/50 transition flex items-center gap-1.5";
+    const activeNav = "px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 text-white shadow-sm transition flex items-center gap-1.5";
+
+    $("nav-analise").className = tabId === "tab-analise" ? activeNav : inactiveNav;
+    $("nav-historico").className = tabId === "tab-historico" ? activeNav : inactiveNav;
+    $("nav-conta").className = tabId === "tab-conta" ? activeNav : inactiveNav;
+
+    $(tabId).classList.remove("hidden");
+    if (tabId === "tab-historico") renderHistoryTable();
+};
+
+// ============================================================================
+// CONFIGURAÇÃO DO CONECTOR GOOGLE SHEETS (LEITURA DE SITUAÇÃO REAL SC / AÇÃO)
+// ============================================================================
+
+function extractSpreadsheetId(raw) {
+    const clean = String(raw || "").trim();
+    if (!clean) return "";
+    const m = clean.match(/\/spreadsheets\/d\/([a-zA-Z0-9-_]+)/);
+    if (m) return m[1];
+    return /^[a-zA-Z0-9-_]{20,}$/.test(clean) ? clean : "";
 }
 
-// ============================================================================
-// AGENTE PASSIVO INJETADO NA ABA DO ERP (BLINDAGEM ESTRITA GET-ONLY)
-// Zero cliques, zero POSTs no módulo 30h+, zero alteração de DOM.
-// ============================================================================
+function loadLocalIntegrationPrefs() {
+    const savedGas = localStorage.getItem("procloud_v8_gas_url") || DEFAULT_GAS_URL;
+    const savedSheet = localStorage.getItem("procloud_v8_sheet_id") || "";
+    if ($("cfgGasUrl")) $("cfgGasUrl").value = savedGas;
+    if ($("cfgSheetId")) $("cfgSheetId").value = savedSheet;
+}
 
-function installPassiveReadOnlyErpAgent() {
-  if (window.__erpPassiveReadOnlyV20) {
-    return { ready: true, alreadyInstalled: true };
-  }
+window.saveSheetIntegrationConfig = function () {
+    const gas = $("cfgGasUrl").value.trim() || DEFAULT_GAS_URL;
+    const sheetRaw = $("cfgSheetId").value.trim();
+    localStorage.setItem("procloud_v8_gas_url", gas);
+    localStorage.setItem("procloud_v8_sheet_id", sheetRaw);
 
-  // WHITELIST ESTRITA DE SEGURANÇA: apenas leitura GET nas 2 rotas de consulta
-  const assertReadOnlyGetUrl = (rawUrl) => {
-    const u = new URL(rawUrl, "https://www.terabyteshop.com.br");
-    const allowed =
-      u.origin === "https://www.terabyteshop.com.br" &&
-      (u.pathname === "/manager/pedido_lista_v3.php" ||
-       u.pathname === "/manager/vendamae_visualizar.php");
-    if (!allowed) {
-      throw new Error(`Bloqueio de segurança GET-Only: rota não autorizada (${u.pathname})`);
-    }
-    return u.toString();
-  };
+    const msg = $("cfgSaveMsg");
+    msg.innerText = "✓ Configuração salva no navegador!";
+    msg.className = "text-center text-xs font-semibold mt-3 text-emerald-600";
+    updateSheetsLinkButtons();
+};
 
-  const norm = (str) =>
-    String(str || "")
-      .normalize("NFD")
-      .replace(/[\u0300-\u036f]/g, "")
-      .toLowerCase()
-      .replace(/\s+/g, " ")
-      .trim();
-
-  const decodeBuffer = (buffer) => {
-    let html = new TextDecoder("utf-8").decode(buffer);
-    if (html.includes("\uFFFD") || /charset=["']?iso-8859-1/i.test(html)) {
-      html = new TextDecoder("iso-8859-1").decode(buffer);
-    }
-    return html;
-  };
-
-  const passiveGetHtml = async (rawUrl, timeoutMs = 20000) => {
-    const safeUrl = assertReadOnlyGetUrl(rawUrl);
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-    const t0 = performance.now();
-    try {
-      const resp = await window.fetch(safeUrl, {
-        method: "GET", // TRAVADO EM GET
-        cache: "no-store",
-        credentials: "same-origin",
-        signal: controller.signal
-      });
-      const elapsedMs = Math.round(performance.now() - t0);
-      if (!resp.ok) {
-        return { ok: false, statusHttp: resp.status, elapsedMs, error: `HTTP ${resp.status}` };
-      }
-      const html = decodeBuffer(await resp.arrayBuffer());
-      return { ok: true, elapsedMs, html };
-    } catch (err) {
-      const elapsedMs = Math.round(performance.now() - t0);
-      return {
-        ok: false,
-        statusHttp: 0,
-        elapsedMs,
-        error: err.name === "AbortError" ? "Timeout 20s" : (err.message || "Falha de rede")
-      };
-    } finally {
-      clearTimeout(timer);
-    }
-  };
-
-  // Lê uma página da listagem 30h+ (pedido_lista_v3.php?...&pesq_parado=30&pagina=N)
-  const fetch30hListPage = async (baseUrl, pageNum) => {
-    const sep = baseUrl.includes("?") ? "&" : "?";
-    const pageUrl = `${baseUrl}${sep}pagina=${encodeURIComponent(String(pageNum))}`;
-    const res = await passiveGetHtml(pageUrl, 25000);
-    if (!res.ok) return res;
-
-    const doc = new DOMParser().parseFromString(res.html, "text/html");
-    if (doc.querySelector('input[type="password"]')) {
-      return { ok: true, elapsedMs: res.elapsedMs, sessionExpired: true, rows: [], maxPageHint: 1 };
-    }
-
-    // Descobre dica de última página nos links de paginação, se existir
-    let maxPageHint = pageNum;
-    const pageLinks = doc.querySelectorAll('a[href*="pagina="]');
-    for (const a of pageLinks) {
-      const m = (a.getAttribute("href") || "").match(/[?&]pagina=(\d+)/);
-      if (m) {
-        const p = Number(m[1]);
-        if (p > maxPageHint && p < 2000) maxPageHint = p;
-      }
-    }
-
-    const trList = doc.querySelectorAll("tr[id]");
-    const rows = [];
-
-    for (const tr of trList) {
-      const trId = (tr.getAttribute("id") || "").trim();
-      if (!/^\d{4,}$/.test(trId)) continue;
-
-      const tds = Array.from(tr.children).filter((c) => c.tagName === "TD");
-      if (tds.length < 8) continue;
-
-      // Flag de cor direto da classe CSS da linha (ex.: "prioridades prioridade9")
-      let flagId = "";
-      for (const td of tds) {
-        const fm = String(td.className || "").match(/\bprioridade(\d+)\b/i);
-        if (fm && fm[1] !== "0") {
-          flagId = fm[1];
-          break;
-        }
-      }
-
-      const cellTexts = tds.map((td) => td.textContent.replace(/\s+/g, " ").trim());
-
-      // Extração posicional com validação por padrão para tolerar pequenas variações de layout
-      const filial = cellTexts[2] || "";
-      const blingRaw = cellTexts[3] || "";
-      const cliente = cellTexts[5] || "";
-
-      // Data/Hora (ex.: 16/12/2026 02:04:12)
-      let dataHora = cellTexts[6] || "";
-      if (!/\d{2}\/\d{2}\/\d{4}/.test(dataHora)) {
-        const foundDt = cellTexts.find((t) => /\d{2}\/\d{2}\/\d{4}/.test(t));
-        if (foundDt) dataHora = foundDt;
-      }
-
-      const pagamento = cellTexts[7] || "";
-      const cidadeUf = cellTexts[8] || "";
-      const statusRaw = cellTexts[9] || "";
-      const prazoRaw = cellTexts[10] || "";
-
-      let valorRaw = cellTexts[11] || "";
-      if (!/R\$/i.test(valorRaw)) {
-        const foundVal = cellTexts.find((t) => /R\$\s*[\d\.,]+/i.test(t));
-        if (foundVal) valorRaw = foundVal;
-      }
-
-      rows.push({
-        id: trId,
-        filial,
-        bling: blingRaw.split(" ")[0] || "",
-        cli: cliente,
-        dt: dataHora,
-        pag: pagamento,
-        cidUf: cidadeUf,
-        stRaw: statusRaw,
-        prz: parseInt(prazoRaw.replace(/\D/g, ""), 10) || 0,
-        valRaw: valorRaw,
-        fid: flagId
-      });
-    }
-
-    return {
-      ok: true,
-      elapsedMs: res.elapsedMs,
-      sessionExpired: false,
-      rows,
-      maxPageHint
-    };
-  };
-
-  // Analisa TODAS as propriedades do pedido simultaneamente em vendamae_visualizar.php?id=...
-  const fetchOrderFullProfile = async (orderId, rules) => {
-    const cleanId = String(orderId).trim();
-    const directUrl = `https://www.terabyteshop.com.br/manager/vendamae_visualizar.php?id=${encodeURIComponent(cleanId)}`;
-    const res = await passiveGetHtml(directUrl, 16000);
-    if (!res.ok) return res;
-
-    const { anymarketList, flagMap, pickupList, includeList, excludeList } = rules;
-    const doc = new DOMParser().parseFromString(res.html, "text/html");
-
-    const container = doc.querySelector("div.tabelaProdutos");
-    const productRows = container ? container.querySelectorAll("table tbody tr") : [];
-    const hasValidProductRows = productRows.length > 0;
-
-    const hasOrderStructure = Boolean(
-      hasValidProductRows ||
-      doc.querySelector("div.tabelaPagamento") ||
-      (doc.querySelector("div.tabelaDados") && doc.getElementById("box-prioridade"))
+function getEffectiveGasUrl() {
+    return (
+        (activeReportMeta && activeReportMeta.gasUrl) ||
+        localStorage.getItem("procloud_v8_gas_url") ||
+        DEFAULT_GAS_URL
     );
-
-    if (!hasOrderStructure) {
-      if (doc.querySelector('input[type="password"]')) {
-        return { ok: true, elapsedMs: res.elapsedMs, profile: { status: "SESSION_EXPIRED" } };
-      }
-      return { ok: true, elapsedMs: res.elapsedMs, profile: { status: "NOT_FOUND" } };
-    }
-
-    if (!hasValidProductRows || !res.html.includes(cleanId)) {
-      return { ok: true, elapsedMs: res.elapsedMs, profile: { status: "NOT_FOUND" } };
-    }
-
-    // 1. Anymarket
-    let isAnymarket = false;
-    let anyDetail = "";
-    if (anymarketList && anymarketList.length > 0) {
-      const paymentRows = doc.querySelectorAll("div.tabelaPagamento table tr");
-      const rowsToInspect = paymentRows.length > 0 ? paymentRows : doc.querySelectorAll("table.table tr");
-      for (const tr of rowsToInspect) {
-        const cells = tr.children;
-        if (!cells || cells.length < 2) continue;
-        const fieldLabel = norm(cells[0].textContent).replace(/:$/, "");
-        if (!fieldLabel.includes("forma de pagamento")) continue;
-        const rawPay = cells[1].textContent.replace(/\s+/g, " ").trim();
-        if (anymarketList.some((term) => term && norm(rawPay).includes(term))) {
-          isAnymarket = true;
-          anyDetail = rawPay;
-          break;
-        }
-      }
-    }
-
-    // 2. Flag de Cor
-    let hasFlag = false;
-    let flagId = "";
-    let flagLabel = "";
-    const box = doc.getElementById("box-prioridade") || doc.querySelector("#box-prioridade");
-    if (box) {
-      const match = String(box.className || "").match(/\bprioridade(\d+)\b/i);
-      if (match && match[1] !== "0") {
-        hasFlag = true;
-        flagId = match[1];
-        flagLabel = (flagMap && flagMap[flagId]) ? flagMap[flagId] : `Flag ${flagId}`;
-      }
-    }
-
-    // 3. Retirada
-    let isPickup = false;
-    let pickupDetail = "";
-    if (pickupList && pickupList.length > 0) {
-      const candidateRows = doc.querySelectorAll("div.tabelaDados table tr, table.table tr");
-      for (const tr of candidateRows) {
-        const cells = tr.children;
-        if (!cells || cells.length < 2) continue;
-        const fieldLabel = norm(cells[0].textContent).replace(/:$/, "");
-        if (fieldLabel !== "tipo frete") continue;
-
-        const rawFrete = cells[1].textContent.replace(/\s+/g, " ").trim();
-        const titledEl = cells[1].querySelector("[title]");
-        const iconTitle = titledEl ? titledEl.getAttribute("title") : "";
-        const combined = `${norm(rawFrete)} | ${norm(iconTitle)}`;
-
-        if (pickupList.some((term) => term && combined.includes(term))) {
-          isPickup = true;
-          pickupDetail = rawFrete || iconTitle || "Retirada";
-          break;
-        }
-      }
-    }
-
-    // 4. Montagem (PC vs Avulso)
-    let hasMontagem = false;
-    let montagemDetail = "";
-    for (const tr of productRows) {
-      const cells = tr.children;
-      if (!cells || cells.length < 4) continue;
-
-      const referencia = norm(cells[2].textContent);
-      const produto = norm(cells[3].textContent);
-      const combined = `${referencia} | ${produto}`;
-
-      if (excludeList.some((term) => term && combined.includes(term))) continue;
-
-      const refMatches = includeList.some((term) => term && referencia.includes(term));
-      const prodStartsWithAssembly =
-        /^(servico\s+de\s+)?montagem\b/.test(produto) ||
-        includeList.some((term) => term && term !== "montagem" && produto.includes(term));
-
-      if (refMatches || prodStartsWithAssembly) {
-        hasMontagem = true;
-        montagemDetail = cells[2].textContent.trim();
-        break;
-      }
-    }
-
-    return {
-      ok: true,
-      elapsedMs: res.elapsedMs,
-      profile: {
-        status: "FOUND",
-        isAnymarket,
-        anyDetail,
-        hasFlag,
-        flagId,
-        flagLabel,
-        isPickup,
-        pickupDetail,
-        hasMontagem,
-        montagemDetail
-      }
-    };
-  };
-
-  chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
-    if (!msg) return false;
-
-    if (msg.type === "ERP_30H_FETCH_PAGE_V20") {
-      fetch30hListPage(msg.baseUrl, msg.pageNum)
-        .then(sendResponse)
-        .catch((err) => sendResponse({ ok: false, elapsedMs: 500, error: err.message }));
-      return true;
-    }
-
-    if (msg.type === "ERP_ORDER_PROFILE_GET_V20") {
-      fetchOrderFullProfile(msg.orderId, msg.rules)
-        .then(sendResponse)
-        .catch((err) => sendResponse({ ok: false, elapsedMs: 500, error: err.message }));
-      return true;
-    }
-
-    return false;
-  });
-
-  window.__erpPassiveReadOnlyV20 = true;
-  return { ready: true, alreadyInstalled: false };
 }
 
-async function ensurePassiveAgentInstalled(erpTabId) {
-  await chrome.scripting.executeScript({
-    target: { tabId: erpTabId },
-    func: installPassiveReadOnlyErpAgent
-  });
+function getEffectiveSpreadsheetId() {
+    const fromMeta = activeReportMeta && activeReportMeta.spreadsheetId ? activeReportMeta.spreadsheetId : "";
+    const fromLocal = extractSpreadsheetId(localStorage.getItem("procloud_v8_sheet_id") || "");
+    return fromMeta || fromLocal;
 }
 
-async function sendToErpAgent(erpTabId, payload) {
-  try {
-    const res = await chrome.tabs.sendMessage(erpTabId, payload, { frameId: 0 });
-    if (res) return res;
-  } catch (_err) {
-    await ensurePassiveAgentInstalled(erpTabId);
-    const retry = await chrome.tabs.sendMessage(erpTabId, payload, { frameId: 0 });
-    if (retry) return retry;
-  }
-  return { ok: false, elapsedMs: 800, error: "Sem resposta da aba do ERP" };
-}
-
-// ============================================================================
-// PARSERS DE NEGÓCIO: STATUS SC, DATAS, VALORES & ROTEAMENTO DAS 4 ABAS
-// ============================================================================
-
-function parseErpDateBr(dtStr) {
-  const m = String(dtStr || "").match(/(\d{2})\/(\d{2})\/(\d{4})(?:\s+(\d{2}):(\d{2})(?::(\d{2}))?)?/);
-  if (!m) return { iso: "", ts: 0, display: dtStr || "-" };
-  const [, dd, mm, yyyy, hh = "00", mi = "00", ss = "00"] = m;
-  const d = new Date(Number(yyyy), Number(mm) - 1, Number(dd), Number(hh), Number(mi), Number(ss));
-  return {
-    iso: `${yyyy}-${mm}-${dd}`,
-    ts: d.getTime(),
-    display: `${dd}/${mm}/${yyyy} ${hh}:${mi}`
-  };
-}
-
-function parseBrlCurrency(valRaw) {
-  const clean = String(valRaw || "")
-    .replace(/[^\d,\.-]/g, "")
-    .replace(/\./g, "")
-    .replace(",", ".");
-  const num = parseFloat(clean);
-  return Number.isFinite(num) ? Math.round(num * 100) / 100 : 0;
-}
-
-function parseCityUf(cidUf) {
-  const raw = String(cidUf || "").trim();
-  const m = raw.match(/^(.*?)\s*-\s*([A-Z]{2})$/i);
-  if (m) return { cid: m[1].trim(), uf: m[2].toUpperCase() };
-  return { cid: raw, uf: "N/I" };
-}
-
-function resolveScStatusAndSector(statusRaw) {
-  const upper = String(statusRaw || "").toUpperCase().trim();
-  if (!upper) return null;
-
-  // Quando há múltiplas filiais ("ENVIADO (ES) | AGUARDANDO COLETA (SC)"), isola o segmento de SC
-  const parts = upper.split("|").map((p) => p.trim()).filter(Boolean);
-  let scSegment = parts.find((p) => p.includes("(SC)"));
-
-  if (!scSegment) {
-    const hasOnlyOtherBranch = parts.some((p) => /\([A-Z]{2}\)/.test(p));
-    if (hasOnlyOtherBranch) return null; // Pedido exclusivo de outra filial (ex.: ES)
-    scSegment = parts[0];
-  }
-
-  // Ignora pedidos onde a parte de SC já foi finalizada/expedida
-  if (
-    scSegment.includes("ENVIADO (SC)") ||
-    scSegment.includes("ENTREGUE (SC)") ||
-    scSegment.includes("CANCELADO") ||
-    scSegment.includes("DEVOLVIDO")
-  ) {
-    return null;
-  }
-
-  for (const cfg of TABLE_CONFIG_30H) {
-    if (scSegment.includes(cfg.status) || cfg.status.includes(scSegment)) {
-      return { statusNorm: cfg.status, setor: cfg.setor };
-    }
-  }
-
-  // Fallback seguro caso surja um status novo ativo em SC
-  const isAtend = /RETIDO|DISPONIBILIDADE|REVIS|INCOMPAT|REEMBOLSO/.test(scSegment);
-  return {
-    statusNorm: scSegment,
-    setor: isAtend ? "ATENDIMENTO" : "ESTOQUE SC"
-  };
-}
-
-function formatAnymarketChannel(payText) {
-  const raw = String(payText || "").trim();
-  if (!raw) return "Anymarket";
-  if (/kabum/i.test(raw)) return "Anymarket / KaBuM";
-  if (/tiktok/i.test(raw)) return "Anymarket / TikTok";
-  if (/anymarket\s*\//i.test(raw)) return raw;
-  return "Anymarket";
-}
-
-// ============================================================================
-// PIPELINE PRINCIPAL: MODO 1 — RELATÓRIO 30h+ AUTOMÁTICO (ALTA ESCALA 6.000+)
-// ============================================================================
-
-async function start30hFullSync() {
-  if (state.running) return;
-  await saveCurrentPreferences();
-  await checkConnections();
-
-  if (!state.erpTabId) {
-    appendLog("Erro: Abra o ERP da Terabyteshop e faça login antes de iniciar.", "log-err");
-    return;
-  }
-
-  const doSheets = el("syncToSheets").checked;
-  const doFirebase = el("syncToFirebase").checked;
-  const useCache = el("useSmartItemCache").checked;
-
-  if (!doSheets && !doFirebase) {
-    appendLog("Marque ao menos um destino (Planilha Google ou PRO Cloud Web).", "log-err");
-    return;
-  }
-
-  const targetSpreadsheetId = state.fixedReportSpreadsheetId || state.openSpreadsheetId;
-  if (doSheets && !targetSpreadsheetId) {
-    appendLog("Erro: Fixe o link/ID da planilha RELATÓRIO 30+ em 'Conexões' (ou abra a planilha).", "log-err");
-    el("connectorDetails").open = true;
-    return;
-  }
-
-  if (doFirebase) {
-    try {
-      await getValidFirebaseToken();
-    } catch (authErr) {
-      appendLog(authErr.message, "log-err");
-      el("connectorDetails").open = true;
-      return;
-    }
-  }
-
-  const rules = {
-    anymarketList: el("anymarketTerms").value.split(",").map(normalizeText).filter(Boolean),
-    flagMap: getFlagMapFromInputs(),
-    pickupList: el("pickupTerms").value.split(",").map(normalizeText).filter(Boolean),
-    includeList: el("includeTerms").value.split(",").map(normalizeText).filter(Boolean),
-    excludeList: el("excludeTerms").value.split(",").map(normalizeText).filter(Boolean)
-  };
-
-  const rawConc = el("concurrency").value;
-  const isAutoMode = rawConc === "auto";
-  const maxPoolWorkers = isAutoMode ? 5 : Math.min(5, Math.max(1, Number(rawConc) || 3));
-  let activeConcurrencyTarget = isAutoMode ? 4 : maxPoolWorkers;
-  const userMinDelayMs = Math.max(0, Number(el("delayMs").value) || 0);
-
-  // Reset UI
-  state.running = true;
-  state.cancelRequested = false;
-  el("btnStart30h").disabled = true;
-  el("btnStop30h").disabled = false;
-  logQueue = [];
-  el("logBox").innerHTML = "";
-  el("p30Bar").style.width = "0%";
-  el("p30Progress").textContent = "0 / 0 (0%)";
-  el("p30CacheTag").textContent = "Cache 0ms: 0";
-  el("k30Estoque").textContent = "0";
-  el("k30EstoqueMix").textContent = "PC: 0 • Avulso: 0 • Ret: 0";
-  el("k30Any").textContent = "0";
-  el("k30Flags").textContent = "0";
-  el("k30Atend").textContent = "0";
-  el("t30Remaining").textContent = "Listando...";
-  el("t30Elapsed").textContent = "00:00";
-  el("t30Rate").textContent = "--";
-
-  const globalStart = Date.now();
-  let timerInterval = setInterval(() => {
-    el("t30Elapsed").textContent = formatDuration((Date.now() - globalStart) / 1000);
-  }, 1000);
-
-  try {
-    await ensurePassiveAgentInstalled(state.erpTabId);
-
-    // ---------------- ESTÁGIO 1: PAGINAÇÃO DA FILA 30h+ (GET-ONLY) ----------------
-    el("stage30hBanner").textContent = "Estágio 1/3: Lendo páginas da fila 30h+ no ERP...";
-    appendLog("Iniciando leitura paginada passiva (GET-Only) da fila 30h+...", "log-info");
-
-    const seenIds = new Set();
-    const scOrders = [];
-    let skippedNonSc = 0;
-    let currentPage = 1;
-    let keepPaging = true;
-    const MAX_SAFE_PAGES = 450; // Suporta até ~13.500 pedidos
-
-    while (keepPaging && currentPage <= MAX_SAFE_PAGES && !state.cancelRequested) {
-      // Busca em pequenos blocos de até 3 páginas GET paralelas após validar a página 1
-      const batchPages = currentPage === 1 ? [1] : [currentPage, currentPage + 1, currentPage + 2];
-      el("stage30hBanner").textContent = `Estágio 1/3: Lendo página(s) ${batchPages[0]}... (${scOrders.length} pedidos SC)`;
-
-      const pageResults = await Promise.all(
-        batchPages.map((p) =>
-          sendToErpAgent(state.erpTabId, {
-            type: "ERP_30H_FETCH_PAGE_V20",
-            baseUrl: ERP_30H_BASE_URL,
-            pageNum: p
-          })
-        )
-      );
-
-      for (let i = 0; i < pageResults.length; i++) {
-        const pNum = batchPages[i];
-        const res = pageResults[i];
-
-        if (!res || !res.ok) {
-          throw new Error(`Falha ao ler página ${pNum} da lista 30h+: ${res ? res.error : "sem resposta"}`);
-        }
-        if (res.sessionExpired) {
-          throw new Error("Sessão do ERP expirada! Faça login na aba do ERP e tente novamente.");
-        }
-
-        const rows = res.rows || [];
-        if (rows.length === 0) {
-          keepPaging = false;
-          break;
-        }
-
-        let newInThisPage = 0;
-        for (const r of rows) {
-          if (seenIds.has(r.id)) continue;
-          seenIds.add(r.id);
-          newInThisPage++;
-
-          const scInfo = resolveScStatusAndSector(r.stRaw);
-          if (!scInfo) {
-            skippedNonSc++;
-            continue;
-          }
-
-          const dtParsed = parseErpDateBr(r.dt);
-          const loc = parseCityUf(r.cidUf);
-          const valNum = parseBrlCurrency(r.valRaw);
-
-          const payNorm = normalizeText(r.pag);
-          const listIsAny = rules.anymarketList.some((t) => t && payNorm.includes(t));
-
-          scOrders.push({
-            id: r.id,
-            bling: r.bling,
-            cli: r.cli,
-            dt: dtParsed.display,
-            iso: dtParsed.iso,
-            ts: dtParsed.ts,
-            st: scInfo.statusNorm,
-            stRaw: r.stRaw,
-            sec: scInfo.setor,
-            pag: r.pag,
-            cid: loc.cid,
-            uf: loc.uf,
-            prz: r.prz,
-            val: valNum,
-            fid: r.fid || "",
-            flg: r.fid ? (rules.flagMap[r.fid] || `Flag ${r.fid}`) : "",
-            any: listIsAny ? formatAnymarketChannel(r.pag) : "",
-            ret: 0,
-            mnt: 0,
-            tipo: "Avulso",
-            tab: "ESTOQUE (SC)",
-            colD: "Avulso"
-          });
-        }
-
-        // Se a página devolveu apenas IDs repetidos (fim da paginação do ERP), encerra
-        if (newInThisPage === 0) {
-          keepPaging = false;
-          break;
-        }
-      }
-
-      currentPage += batchPages.length;
-      if (keepPaging) await sleep(40);
-    }
-
-    if (state.cancelRequested) {
-      el("stage30hBanner").textContent = "Sincronização cancelada.";
-      return;
-    }
-
-    appendLog(
-      `Fila 30h+ lida: ${scOrders.length} pedidos ativos em SC (${skippedNonSc} de outras filiais/finalizados ignorados).`,
-      "log-info"
-    );
-
-    if (scOrders.length === 0) {
-      el("stage30hBanner").textContent = "Nenhum pedido SC 30h+ ativo encontrado.";
-      el("t30Remaining").textContent = "00:00";
-      return;
-    }
-
-    // ---------------- ESTÁGIO 2: ENRIQUECIMENTO PROFUNDO + CACHE ----------------
-    const itemCache = useCache ? await loadItemCacheMap() : new Map();
-    let cacheUpdated = false;
-
-    let nextIdx = 0;
-    let completed = 0;
-    let cacheHits = 0;
-    let cTabEstoque = 0, cTabAny = 0, cTabFlags = 0, cTabAtend = 0;
-    let cEstPC = 0, cEstAvulso = 0, cEstRet = 0;
-
-    let baselineLatencyMs = null;
-    let emaLatencyMs = 240;
-    let adaptiveExtraDelay = 0;
-    let fastStreak = 0;
-    let sessionExpired = false;
-
-    const enrichStart = Date.now();
-    const recentTimestamps = [];
-
-    const finalizeOrderRouting = (ord) => {
-      // Tipo físico do pedido (independente do canal/flag, útil para BI no PRO Cloud Web)
-      ord.tipo = ord.ret ? "Retirada" : (ord.mnt ? "PC" : "Avulso");
-
-      // Roteamento oficial das 4 abas da planilha RELATÓRIO 30+
-      if (ord.sec === "ATENDIMENTO") {
-        ord.tab = "ATENDIMENTO";
-        ord.colD = ""; // Coluna AÇÃO preservada da planilha
-        cTabAtend++;
-      } else if (ord.any) {
-        ord.tab = "ANYMARKET";
-        ord.colD = ord.any;
-        cTabAny++;
-      } else if (ord.flg) {
-        ord.tab = "FLAGS";
-        ord.colD = ord.flg;
-        cTabFlags++;
-      } else {
-        ord.tab = "ESTOQUE (SC)";
-        ord.colD = ord.tipo; // "PC" | "Avulso" | "Retirada"
-        cTabEstoque++;
-        if (ord.tipo === "PC") cEstPC++;
-        else if (ord.tipo === "Retirada") cEstRet++;
-        else cEstAvulso++;
-      }
-    };
-
-    let uiScheduled = false;
-    const schedule30hUi = () => {
-      if (uiScheduled) return;
-      uiScheduled = true;
-      requestAnimationFrame(() => {
-        uiScheduled = false;
-        const pct = Math.round((completed / scOrders.length) * 100);
-        el("p30Bar").style.width = `${pct}%`;
-        el("p30Progress").textContent = `${completed} / ${scOrders.length} (${pct}%)`;
-        el("p30CacheTag").textContent = `Cache 0ms: ${cacheHits}`;
-        el("k30Estoque").textContent = String(cTabEstoque);
-        el("k30EstoqueMix").textContent = `PC: ${cEstPC} • Avulso: ${cEstAvulso} • Ret: ${cEstRet}`;
-        el("k30Any").textContent = String(cTabAny);
-        el("k30Flags").textContent = String(cTabFlags);
-        el("k30Atend").textContent = String(cTabAtend);
-
-        const elapsedMs = Math.max(1, Date.now() - enrichStart);
-        const ratePerMin = Math.round((completed / elapsedMs) * 60000);
-        el("t30Rate").textContent = `${ratePerMin}/min`;
-        const remOrders = Math.max(0, scOrders.length - completed);
-        if (completed > 0 && remOrders > 0) {
-          const remSec = Math.ceil((remOrders / (completed / elapsedMs)) / 1000);
-          el("t30Remaining").textContent = formatDuration(remSec);
-        }
-        updateHealthIndicator(emaLatencyMs, activeConcurrencyTarget, isAutoMode, true);
-      });
-    };
-
-    const tuneLatency = (elapsedMs) => {
-      if (baselineLatencyMs === null) {
-        baselineLatencyMs = Math.max(110, Math.min(550, elapsedMs));
-        emaLatencyMs = elapsedMs;
-      } else {
-        emaLatencyMs = emaLatencyMs * 0.75 + elapsedMs * 0.25;
-      }
-      const slow = Math.max(750, baselineLatencyMs * 2.2);
-      const crit = Math.max(1300, baselineLatencyMs * 3.4);
-
-      if (elapsedMs >= crit) {
-        fastStreak = 0;
-        adaptiveExtraDelay = Math.min(2000, Math.round(elapsedMs * 0.65));
-        if (isAutoMode) activeConcurrencyTarget = 1;
-      } else if (elapsedMs >= slow) {
-        fastStreak = 0;
-        adaptiveExtraDelay = Math.min(900, Math.round((elapsedMs - baselineLatencyMs) * 0.45));
-        if (isAutoMode && activeConcurrencyTarget > 2) activeConcurrencyTarget--;
-      } else {
-        fastStreak++;
-        if (adaptiveExtraDelay > 0) adaptiveExtraDelay = Math.max(0, adaptiveExtraDelay - 150);
-        if (isAutoMode && fastStreak >= 10 && activeConcurrencyTarget < maxPoolWorkers) {
-          activeConcurrencyTarget++;
-          fastStreak = 0;
-        }
-      }
-    };
-
-    el("stage30hBanner").textContent = `Estágio 2/3: Classificando ${scOrders.length} pedidos (PC / Avulso / Retirada / Flags)...`;
-
-    const enrichWorker = async (workerId) => {
-      if (workerId > 0) await sleep(workerId * 55);
-
-      while (!state.cancelRequested && !sessionExpired) {
-        while (
-          isAutoMode &&
-          workerId >= activeConcurrencyTarget &&
-          !state.cancelRequested &&
-          !sessionExpired &&
-          nextIdx < scOrders.length
-        ) {
-          await sleep(150);
-        }
-
-        const idx = nextIdx++;
-        if (idx >= scOrders.length || state.cancelRequested || sessionExpired) break;
-
-        const ord = scOrders[idx];
-        const cached = useCache ? itemCache.get(ord.id) : null;
-
-        if (cached) {
-          ord.mnt = cached.m ? 1 : 0;
-          ord.ret = cached.r ? 1 : 0;
-          if (!ord.any && cached.a) ord.any = cached.a;
-          cacheHits++;
-          finalizeOrderRouting(ord);
-          completed++;
-          schedule30hUi();
-          continue;
-        }
-
-        let res = await sendToErpAgent(state.erpTabId, {
-          type: "ERP_ORDER_PROFILE_GET_V20",
-          orderId: ord.id,
-          rules
-        });
-
-        if (!res.ok) {
-          adaptiveExtraDelay = Math.min(2200, adaptiveExtraDelay + 600);
-          if (isAutoMode) activeConcurrencyTarget = 1;
-          await sleep(1400);
-          res = await sendToErpAgent(state.erpTabId, {
-            type: "ERP_ORDER_PROFILE_GET_V20",
-            orderId: ord.id,
-            rules
-          });
-        }
-
-        if (res && res.ok && res.profile) {
-          tuneLatency(res.elapsedMs);
-          const p = res.profile;
-          if (p.status === "SESSION_EXPIRED") {
-            sessionExpired = true;
-            break;
-          }
-          if (p.status === "FOUND") {
-            if (p.isAnymarket && !ord.any) ord.any = formatAnymarketChannel(p.anyDetail);
-            if (p.hasFlag && !ord.flg) {
-              ord.fid = p.flagId;
-              ord.flg = p.flagLabel;
-            }
-            ord.ret = p.isPickup ? 1 : 0;
-            ord.mnt = p.hasMontagem ? 1 : 0;
-
-            if (useCache) {
-              itemCache.set(ord.id, { m: ord.mnt, r: ord.ret, a: ord.any || "" });
-              cacheUpdated = true;
-            }
-          }
-        }
-
-        recentTimestamps.push(Date.now());
-        finalizeOrderRouting(ord);
-        completed++;
-        schedule30hUi();
-
-        if (!state.cancelRequested && !sessionExpired && nextIdx < scOrders.length) {
-          await sleep(userMinDelayMs + adaptiveExtraDelay);
-        }
-      }
-    };
-
-    const poolSize = Math.min(maxPoolWorkers, scOrders.length);
-    await Promise.all(Array.from({ length: poolSize }, (_, w) => enrichWorker(w)));
-
-    if (cacheUpdated && useCache) {
-      await saveItemCacheMap(itemCache);
-    }
-
-    if (sessionExpired) {
-      throw new Error("Sessão do ERP expirou durante a leitura. Faça login novamente.");
-    }
-    if (state.cancelRequested) {
-      el("stage30hBanner").textContent = "Cancelado pelo usuário.";
-      return;
-    }
-
-    // Ordena do pedido mais antigo para o mais novo (padrão oficial da planilha RELATÓRIO 30+)
-    const nowTs = Date.now();
-    scOrders.sort((a, b) => (a.ts || 0) - (b.ts || 0));
-    for (const o of scOrders) {
-      o.hrs = o.ts ? Math.max(0, Math.round(((nowTs - o.ts) / 3600000) * 10) / 10) : 30;
-    }
-
-    // ---------------- ESTÁGIO 3: GRAVAÇÃO DUPLA (SHEETS + FIREBASE SHARDED) ----------------
-    let syncedSpreadsheetUrl = "";
-
-    if (doSheets) {
-      el("stage30hBanner").textContent = "Estágio 3/3: Gravando 4 abas na Planilha Google...";
-      appendLog("Sincronizando 4 abas na planilha RELATÓRIO 30+ (preservando Situação Real SC)...", "log-info");
-
-      const tabsRows = {
-        ESTOQUE_SC: [],
-        ANYMARKET: [],
-        FLAGS: [],
-        ATENDIMENTO: []
-      };
-
-      for (const o of scOrders) {
-        const rowCompact = [o.iso || o.dt.split(" ")[0], o.id, o.st, o.colD];
-        if (o.tab === "ATENDIMENTO") tabsRows.ATENDIMENTO.push(rowCompact);
-        else if (o.tab === "ANYMARKET") tabsRows.ANYMARKET.push(rowCompact);
-        else if (o.tab === "FLAGS") tabsRows.FLAGS.push(rowCompact);
-        else tabsRows.ESTOQUE_SC.push(rowCompact);
-      }
-
-      if (scOrders.length <= SHEETS_CHUNK_THRESHOLD) {
-        const sheetRes = await callSheetsConnector({
-          action: "sync30hReport",
-          spreadsheetId: targetSpreadsheetId,
-          preserveManualNotes: true,
-          tabs: tabsRows
-        });
-        syncedSpreadsheetUrl = sheetRes.spreadsheetUrl || "";
-        appendLog(
-          `✓ Planilha atualizada! (${sheetRes.preservedManualNotes || 0} tratativas manuais preservadas).`,
-          "log-yes"
-        );
-      } else {
-        // Modo alta escala (> 2.200 até 6.000+ pedidos): grava em blocos paginados
-        const initRes = await callSheetsConnector({
-          action: "sync30hChunk",
-          stage: "init",
-          spreadsheetId: targetSpreadsheetId,
-          preserveManualNotes: true
-        });
-        syncedSpreadsheetUrl = initRes.spreadsheetUrl || "";
-        const notesMap = initRes.preservedNotesMap || {};
-
-        const tabKeys = ["ESTOQUE_SC", "ANYMARKET", "FLAGS", "ATENDIMENTO"];
-        for (const tk of tabKeys) {
-          const list = tabsRows[tk];
-          const isAtend = tk === "ATENDIMENTO";
-          const fullRows = list.map(([dtIso, id, st, colD]) => {
-            const sv = notesMap[id] || null;
-            if (isAtend) {
-              return [dtIso, id, st, sv?.atendAcao || colD || "", sv?.n1 || "", sv?.n2 || ""];
-            }
-            return [dtIso, id, st, colD, sv?.estoqueSit || "", sv?.n2 || ""];
-          });
-
-          const CHUNK_ROWS = 1500;
-          for (let offset = 0; offset < fullRows.length; offset += CHUNK_ROWS) {
-            await callSheetsConnector({
-              action: "sync30hChunk",
-              stage: "append",
-              spreadsheetId: targetSpreadsheetId,
-              tabKey: tk,
-              startRow: 2 + offset,
-              rows: fullRows.slice(offset, offset + CHUNK_ROWS)
-            });
-          }
-        }
-        appendLog(`✓ Planilha atualizada em alta escala (${scOrders.length} pedidos)!`, "log-yes");
-      }
-    }
-
-    if (doFirebase) {
-      el("stage30hBanner").textContent = "Estágio 3/3: Publicando Snapshot no PRO Cloud Web...";
-      appendLog("Publicando snapshot particionado no Firebase PRO Cloud...", "log-info");
-
-      const counts = {};
-      for (const cfg of TABLE_CONFIG_30H) counts[cfg.status] = 0;
-
-      let totalValue = 0;
-      const agingBuckets = { h30_48: 0, h48_72: 0, d3_5: 0, d5_plus: 0 };
-      const typeCounts = { PC: 0, Avulso: 0, Retirada: 0 };
-      const flagCounts = {};
-      const ufCounts = {};
-
-      for (const o of scOrders) {
-        counts[o.st] = (counts[o.st] || 0) + 1;
-        totalValue += o.val || 0;
-        typeCounts[o.tipo] = (typeCounts[o.tipo] || 0) + 1;
-        if (o.flg) flagCounts[o.flg] = (flagCounts[o.flg] || 0) + 1;
-        if (o.uf) ufCounts[o.uf] = (ufCounts[o.uf] || 0) + 1;
-
-        if (o.hrs < 48) agingBuckets.h30_48++;
-        else if (o.hrs < 72) agingBuckets.h48_72++;
-        else if (o.hrs < 120) agingBuckets.d3_5++;
-        else agingBuckets.d5_plus++;
-      }
-
-      const snapshotTs = Date.now();
-      const summary = {
-        totalValue: Math.round(totalValue * 100) / 100,
-        tabCounts: {
-          ESTOQUE_SC: cTabEstoque,
-          ANYMARKET: cTabAny,
-          FLAGS: cTabFlags,
-          ATENDIMENTO: cTabAtend
-        },
-        estoqueBreakdown: { PC: cEstPC, Avulso: cEstAvulso, Retirada: cEstRet },
-        allTypeCounts: typeCounts,
-        agingBuckets,
-        flagCounts,
-        ufCounts
-      };
-
-      const fbRes = await publishShardedSnapshotToFirebase(
-        {
-          timestamp: snapshotTs,
-          dateLabel: new Date(snapshotTs).toLocaleString("pt-BR"),
-          total: scOrders.length,
-          spreadsheetId: targetSpreadsheetId || "",
-          spreadsheetUrl:
-            syncedSpreadsheetUrl ||
-            (targetSpreadsheetId ? `https://docs.google.com/spreadsheets/d/${targetSpreadsheetId}/edit` : ""),
-          gasUrl: el("gasUrl").value.trim() || DEFAULT_GAS_URL,
-          counts,
-          summary
-        },
-        scOrders
-      );
-
-      appendLog(
-        `✓ Publicado no PRO Cloud Web (${fbRes.chunkCount} lote(s) no Firebase)!`,
-        "log-info"
-      );
-    }
-
-    el("t30Remaining").textContent = "00:00 (Fim)";
-    el("stage30hBanner").textContent = `✓ Sincronização concluída (${scOrders.length} pedidos)!`;
-    flushLogsNow();
-  } catch (err) {
-    el("stage30hBanner").textContent = "Erro na sincronização";
-    el("t30Remaining").textContent = "Erro";
-    appendLog(`Erro: ${err.message}`, "log-err");
-    flushLogsNow();
-  } finally {
-    if (timerInterval) clearInterval(timerInterval);
-    state.running = false;
-    el("btnStart30h").disabled = false;
-    el("btnStop30h").disabled = true;
-  }
-}
-
-// ============================================================================
-// MODO 2: CONSULTA MANUAL DE INTERVALO (100% PRESERVADA & GET-ONLY)
-// ============================================================================
-
-async function captureSheetRange() {
-  if (state.running) return;
-  await checkConnections();
-  if (!state.sheetTabId) {
-    appendLog("Abra a aba da planilha para capturar a seleção.", "log-err");
-    return;
-  }
-
-  try {
-    const res = await chrome.tabs.sendMessage(state.sheetTabId, { type: "GET_SHEET_SELECTION" });
-    if (!res || !res.selection) {
-      appendLog("Recarregue a aba da planilha (F5) uma vez para ativar a captura.", "log-err");
-      return;
-    }
-
-    const match = res.selection.toUpperCase().match(/^([A-Z]+)(\d+)?(?::[A-Z]*(\d+)?)?$/);
-    if (!match) {
-      appendLog(`Seleção "${res.selection}" não reconhecida.`, "log-err");
-      return;
-    }
-
-    el("orderCol").value = match[1];
-    el("startRow").value = match[2] || "1";
-    el("endRow").value = match[3] || (match[2] && !res.selection.includes(":") ? match[2] : "");
-    appendLog(`Intervalo capturado: ${res.selection}`, "log-info");
-  } catch (_err) {
-    appendLog("Recarregue a aba do Google Sheets (F5) para capturar o intervalo.", "log-err");
-  }
-}
-
-async function startManualConsultation() {
-  if (state.running) return;
-  await saveCurrentPreferences();
-  await checkConnections();
-
-  if (!state.openSpreadsheetId) {
-    appendLog("Abra a planilha Google Sheets onde deseja gravar a consulta manual.", "log-err");
-    return;
-  }
-  if (!state.erpTabId) {
-    appendLog("Abra o ERP da Terabyteshop e faça login antes de iniciar.", "log-err");
-    return;
-  }
-
-  const jobSpreadsheetId = state.openSpreadsheetId;
-  const jobGid = state.gid;
-  const jobErpTabId = state.erpTabId;
-
-  const rules = {
-    anymarketList: el("checkAnymarket").checked
-      ? el("anymarketTerms").value.split(",").map(normalizeText).filter(Boolean)
-      : [],
-    flagMap: getFlagMapFromInputs(),
-    pickupList: el("checkPickup").checked
-      ? el("pickupTerms").value.split(",").map(normalizeText).filter(Boolean)
-      : [],
-    includeList: el("includeTerms").value.split(",").map(normalizeText).filter(Boolean),
-    excludeList: el("excludeTerms").value.split(",").map(normalizeText).filter(Boolean)
-  };
-
-  const checkFlags = el("checkFlags").checked;
-  const labelAnymarket = el("labelAnymarket").value.trim() || "Anymarket";
-  const labelPickup = el("labelPickup").value || "Retirada";
-  const labelYes = el("labelYes").value || "PC";
-  const labelNo = el("labelNo").value || "Avulso";
-
-  const rawConc = el("concurrency").value;
-  const isAutoMode = rawConc === "auto";
-  const maxPoolWorkers = isAutoMode ? 5 : Math.min(5, Math.max(1, Number(rawConc) || 3));
-  let activeConcurrencyTarget = isAutoMode ? 3 : maxPoolWorkers;
-  const userMinDelayMs = Math.max(0, Number(el("delayMs").value) || 0);
-
-  const orderCol = el("orderCol").value.trim().toUpperCase() || "A";
-  const writeMode = el("writeMode").value;
-  const targetCol = el("targetCol").value.trim().toUpperCase() || "B";
-
-  state.running = true;
-  state.cancelRequested = false;
-  el("btnStart").disabled = true;
-  el("btnStop").disabled = false;
-  logQueue = [];
-  el("logBox").innerHTML = "";
-  el("progressBar").style.width = "0%";
-  el("statProgress").textContent = "0 / 0 (0%)";
-  el("statAnymarket").textContent = "0";
-  el("statFlag").textContent = "0";
-  el("statPickup").textContent = "0";
-  el("statYes").textContent = "0";
-  el("statNo").textContent = "0";
-
-  let pendingBatch = [];
-  let alignedCol = null;
-  let writeChain = Promise.resolve();
-  let lastFlushTime = Date.now();
-  const queryStartTime = Date.now();
-
-  let timerInterval = setInterval(() => {
-    el("timerElapsed").textContent = formatDuration((Date.now() - queryStartTime) / 1000);
-  }, 1000);
-
-  const scheduleFlush = (force = false) => {
-    if (pendingBatch.length === 0) return writeChain;
-    if (!force && pendingBatch.length < 80 && Date.now() - lastFlushTime < 10000) return writeChain;
-    lastFlushTime = Date.now();
-    const chunk = pendingBatch.splice(0, pendingBatch.length);
-    writeChain = writeChain.then(async () => {
-      await callSheetsConnector({
-        action: "writeResults",
-        spreadsheetId: jobSpreadsheetId,
-        gid: jobGid,
-        orderCol,
-        writeMode,
-        targetCol,
-        alignedCol,
-        items: chunk
-      });
-    });
-    return writeChain;
-  };
-
-  try {
-    const [, sheetData] = await Promise.all([
-      ensurePassiveAgentInstalled(jobErpTabId),
-      callSheetsConnector({
-        action: "readOrders",
-        spreadsheetId: jobSpreadsheetId,
-        gid: jobGid,
-        orderCol,
-        startRow: el("startRow").value,
-        endRow: el("endRow").value,
-        ignoreHidden: el("ignoreHidden").checked
-      })
-    ]);
-
-    const orders = sheetData.orders || [];
-    alignedCol = sheetData.alignedCol;
-    if (orders.length === 0) {
-      appendLog("Nenhum pedido numérico visível encontrado nesse intervalo.", "log-err");
-      return;
-    }
-
-    let nextIndex = 0, completed = 0;
-    let cAny = 0, cFlag = 0, cPick = 0, cYes = 0, cNo = 0;
-    let emaLatencyMs = 250;
-    let sessionExpired = false;
-    const runCache = new Map();
-
-    const worker = async (wId) => {
-      if (wId > 0) await sleep(wId * 60);
-      while (!state.cancelRequested && !sessionExpired) {
-        const idx = nextIndex++;
-        if (idx >= orders.length) break;
-        const { row, orderId } = orders[idx];
-
-        let res;
-        if (runCache.has(orderId)) {
-          res = await runCache.get(orderId);
+function updateSheetsLinkButtons() {
+    const sheetId = getEffectiveSpreadsheetId();
+    const url =
+        (activeReportMeta && activeReportMeta.spreadsheetUrl) ||
+        (sheetId ? `https://docs.google.com/spreadsheets/d/${sheetId}/edit` : "");
+
+    ["btnOpenSheets", "btnOpenSheetsTop"].forEach((btnId) => {
+        const btn = $(btnId);
+        if (!btn) return;
+        if (url) {
+            btn.href = url;
+            btn.classList.remove("hidden");
+            btn.classList.add("flex");
         } else {
-          const p = sendToErpAgent(jobErpTabId, { type: "ERP_ORDER_PROFILE_GET_V20", orderId, rules });
-          runCache.set(orderId, p);
-          res = await p;
+            btn.classList.add("hidden");
+            btn.classList.remove("flex");
+        }
+    });
+}
+
+window.syncSheetManualFeedback = async function () {
+    if (allOrders.length === 0) {
+        alert("Carregue um snapshot primeiro antes de sincronizar as tratativas.");
+        return;
+    }
+
+    const rawGasUrl = getEffectiveGasUrl();
+    // URL pública /macros/s/ evita bloqueio CORS de redirecionamento de domínio quando implantado para "Qualquer pessoa"
+    const publicGasUrl = rawGasUrl.replace(/\/a\/macros\/[^/]+\/s\//, "/macros/s/");
+    const spreadsheetId = getEffectiveSpreadsheetId();
+
+    const btn = $("btnSyncFeedback");
+    const originalHtml = btn.innerHTML;
+    btn.innerHTML = "<span>⏳</span> Lendo Planilha...";
+    btn.disabled = true;
+
+    try {
+        const payload = { action: "read30hFeedback", spreadsheetId };
+        let text = "";
+
+        try {
+            const resp = await fetch(publicGasUrl, {
+                method: "POST",
+                redirect: "follow",
+                headers: { "Content-Type": "text/plain;charset=utf-8" },
+                body: JSON.stringify(payload)
+            });
+            text = await resp.text();
+        } catch (_corsErr) {
+            const enc = encodeURIComponent(JSON.stringify(payload));
+            const resp = await fetch(`${rawGasUrl}?payload=${enc}`, {
+                method: "GET",
+                redirect: "follow",
+                credentials: "include"
+            });
+            text = await resp.text();
         }
 
-        if (res && res.ok && res.profile) {
-          emaLatencyMs = emaLatencyMs * 0.75 + res.elapsedMs * 0.25;
-          const pf = res.profile;
-          if (pf.status === "SESSION_EXPIRED") {
-            sessionExpired = true;
-            break;
-          }
-          if (pf.status === "FOUND") {
-            let outText = labelNo;
-            if (pf.isAnymarket) { outText = labelAnymarket; cAny++; }
-            else if (checkFlags && pf.hasFlag) { outText = pf.flagLabel; cFlag++; }
-            else if (pf.isPickup) { outText = labelPickup; cPick++; }
-            else if (pf.hasMontagem) { outText = labelYes; cYes++; }
-            else { cNo++; }
-            pendingBatch.push({ row, text: outText });
-          }
+        if (text.trim().startsWith("<")) {
+            throw new Error("Acesso restrito ao domínio no Apps Script.");
         }
 
-        completed++;
-        const pct = Math.round((completed / orders.length) * 100);
-        el("progressBar").style.width = `${pct}%`;
-        el("statProgress").textContent = `${completed} / ${orders.length} (${pct}%)`;
-        el("statAnymarket").textContent = String(cAny);
-        el("statFlag").textContent = String(cFlag);
-        el("statPickup").textContent = String(cPick);
-        el("statYes").textContent = String(cYes);
-        el("statNo").textContent = String(cNo);
-        updateHealthIndicator(emaLatencyMs, activeConcurrencyTarget, isAutoMode, true);
-        scheduleFlush(false);
+        const json = JSON.parse(text);
+        if (!json.ok) throw new Error(json.error || "Falha ao ler planilha.");
 
-        await sleep(userMinDelayMs);
-      }
+        manualFeedbackMap = json.feedbackByOrder || {};
+        let matched = 0;
+
+        allOrders.forEach((o) => {
+            const fb = manualFeedbackMap[o.id];
+            if (fb && (fb.nota || fb.obs)) {
+                o.nota = [fb.nota, fb.obs].filter(Boolean).join(" | ");
+                matched++;
+            } else {
+                o.nota = "";
+            }
+        });
+
+        if (json.spreadsheetUrl && activeReportMeta) {
+            activeReportMeta.spreadsheetUrl = json.spreadsheetUrl;
+            activeReportMeta.spreadsheetId = json.spreadsheetId || spreadsheetId;
+            updateSheetsLinkButtons();
+        }
+
+        const badge = $("feedbackSyncBadge");
+        badge.innerText = `✓ Planilha lida: ${matched} tratativas cruzadas`;
+        badge.classList.remove("hidden");
+
+        renderExecutiveKpis();
+        applyExplorerFilters(false);
+    } catch (err) {
+        alert(
+            `Não foi possível ler diretamente o Apps Script pelo navegador (${err.message}).\n\nPara leitura direta via site externo (GitHub Pages), verifique no Apps Script > Gerenciar implantações se "Quem pode acessar" está como "Qualquer pessoa".`
+        );
+    } finally {
+        btn.innerHTML = originalHtml;
+        btn.disabled = false;
+    }
+};
+
+// ============================================================================
+// FIREBASE FIRESTORE: LEITURA & GRAVAÇÃO SHARDED (SUPORTE 6.000+ PEDIDOS)
+// ============================================================================
+
+window.loadLatestSnapshotFromCloud = async function () {
+    const btn = $("btnSyncLatest");
+    btn.innerText = "⏳ Buscando...";
+    btn.disabled = true;
+    try {
+        await fetchHistoryFromFirebase(true);
+    } finally {
+        btn.innerHTML = "<span>🔄</span> Atualizar Nuvem";
+        btn.disabled = false;
+    }
+};
+
+window.fetchHistoryFromFirebase = async function (autoLoadNewest = false) {
+    try {
+        const q = query(reportsCollection, orderBy("timestamp", "desc"), limit(40));
+        const snap = await getDocs(q);
+        historyCache = [];
+        snap.forEach((d) => historyCache.push({ id: d.id, ...d.data() }));
+
+        $("navHistCount").innerText = historyCache.length;
+        renderHistoryTable();
+
+        if (autoLoadNewest && historyCache.length > 0) {
+            await loadReport(historyCache[0].id);
+        } else if (allOrders.length > 0) {
+            renderTrendHistoryChart();
+        }
+    } catch (e) {
+        console.error("Erro ao listar histórico:", e);
+        $("historyTableBody").innerHTML =
+            `<tr><td colspan="6" class="p-6 text-center text-rose-500 text-xs">Erro ao consultar Firebase Firestore (${esc(e.message)}).</td></tr>`;
+    }
+};
+
+window.loadReport = async function (reportId) {
+    const report = historyCache.find((r) => r.id === reportId);
+    if (!report) return;
+
+    $("currentReportLabel").innerText = `Carregando lotes do snapshot (${report.dateLabel})...`;
+    $("emptyState").classList.add("hidden");
+    $("uiArea").classList.remove("hidden");
+    $("uiArea").classList.add("flex");
+
+    try {
+        let loadedOrders = [];
+
+        if (Number(report.schemaVersion) >= 8 && Number(report.chunkCount) > 0) {
+            // Arquitetura Sharded v8+ (lê todos os lotes da subcoleção)
+            const lotesSnap = await getDocs(collection(db, "relatorios", reportId, "lotes"));
+            const chunkList = [];
+            lotesSnap.forEach((ld) => chunkList.push(ld.data()));
+            chunkList.sort((a, b) => (a.idx || 0) - (b.idx || 0));
+
+            for (const ch of chunkList) {
+                if (ch.payloadJson) {
+                    const arr = JSON.parse(ch.payloadJson);
+                    for (const item of arr) loadedOrders.push(normalizeOrderRecord(item, report.timestamp));
+                }
+            }
+        } else if (report.orders) {
+            // Retrocompatibilidade com snapshots legados (v7 e anteriores)
+            Object.entries(report.orders).forEach(([setor, list]) => {
+                (list || []).forEach((o) => {
+                    loadedOrders.push(
+                        normalizeOrderRecord(
+                            {
+                                id: o.pedido,
+                                dt: o.data,
+                                st: o.status,
+                                sec: setor,
+                                tipo: "Avulso",
+                                tab: setor === "ATENDIMENTO" ? "ATENDIMENTO" : "ESTOQUE (SC)"
+                            },
+                            report.timestamp
+                        )
+                    );
+                });
+            });
+        }
+
+        activeReportMeta = report;
+        allOrders = loadedOrders;
+        $("btnSave").classList.add("hidden");
+        $("btnSave").classList.remove("flex");
+        $("feedbackSyncBadge").classList.add("hidden");
+
+        const archLabel = Number(report.schemaVersion) >= 8 ? "Coletor ERP v2.0" : "Snapshot Legado";
+        $("reportSourceBadge").innerText = archLabel;
+        $("currentReportLabel").innerText = `Snapshot ativo: ${report.dateLabel} • ${allOrders.length.toLocaleString("pt-BR")} pedidos`;
+
+        rebuildAggregationsFromOrders(report.counts);
+        updateSheetsLinkButtons();
+        refreshAllVisualizations();
+        window.switchTab("tab-analise");
+    } catch (err) {
+        alert("Erro ao abrir lotes do snapshot: " + err.message);
+    }
+};
+
+window.saveCurrentReport = async function () {
+    if (allOrders.length === 0) return;
+
+    const btn = $("btnSave");
+    btn.innerText = "Salvando lotes...";
+    btn.disabled = true;
+
+    try {
+        const ts = Date.now();
+        const reportId = `rep_${ts}`;
+        const chunks = [];
+        for (let i = 0; i < allOrders.length; i += FIRESTORE_CHUNK_SIZE) {
+            chunks.push(allOrders.slice(i, i + FIRESTORE_CHUNK_SIZE));
+        }
+
+        let totalValue = 0;
+        const tabCounts = { ESTOQUE_SC: 0, ANYMARKET: 0, FLAGS: 0, ATENDIMENTO: 0 };
+        allOrders.forEach((o) => {
+            totalValue += o.val || 0;
+            if (o.tab === "ATENDIMENTO") tabCounts.ATENDIMENTO++;
+            else if (o.tab === "ANYMARKET") tabCounts.ANYMARKET++;
+            else if (o.tab === "FLAGS") tabCounts.FLAGS++;
+            else tabCounts.ESTOQUE_SC++;
+        });
+
+        const sheetId = getEffectiveSpreadsheetId();
+        const masterDoc = {
+            schemaVersion: 8,
+            timestamp: ts,
+            dateLabel: new Date(ts).toLocaleString("pt-BR"),
+            total: allOrders.length,
+            createdBy: auth.currentUser ? auth.currentUser.email : "Painel Web",
+            spreadsheetId: sheetId,
+            spreadsheetUrl: sheetId ? `https://docs.google.com/spreadsheets/d/${sheetId}/edit` : "",
+            gasUrl: getEffectiveGasUrl(),
+            chunkCount: chunks.length,
+            counts: currentCounts,
+            summaryJson: JSON.stringify({ totalValue: Math.round(totalValue * 100) / 100, tabCounts })
+        };
+
+        await setDoc(doc(db, "relatorios", reportId), masterDoc);
+        await Promise.all(
+            chunks.map((items, idx) =>
+                setDoc(doc(db, "relatorios", reportId, "lotes", `lote_${idx}`), {
+                    idx,
+                    count: items.length,
+                    payloadJson: JSON.stringify(items)
+                })
+            )
+        );
+
+        btn.classList.add("hidden");
+        btn.classList.remove("flex");
+        await fetchHistoryFromFirebase(false);
+        activeReportMeta = { id: reportId, ...masterDoc };
+        $("currentReportLabel").innerText = `Salvo na nuvem em ${masterDoc.dateLabel} (${chunks.length} lote(s))`;
+        $("reportSourceBadge").innerText = "Salvo na Nuvem";
+        updateSheetsLinkButtons();
+        renderTrendHistoryChart();
+    } catch (err) {
+        alert("Erro ao salvar snapshot: " + err.message);
+    } finally {
+        btn.innerHTML = "<span>💾</span> Salvar Snapshot na Nuvem";
+        btn.disabled = false;
+    }
+};
+
+window.deleteReport = async function (reportId) {
+    if (!confirm("Deseja realmente excluir este snapshot (e todos os seus lotes) da nuvem?")) return;
+    try {
+        const lotesSnap = await getDocs(collection(db, "relatorios", reportId, "lotes"));
+        const deletions = [];
+        lotesSnap.forEach((ld) => deletions.push(deleteDoc(doc(db, "relatorios", reportId, "lotes", ld.id))));
+        await Promise.all(deletions);
+        await deleteDoc(doc(db, "relatorios", reportId));
+        await fetchHistoryFromFirebase(false);
+    } catch (err) {
+        alert("Erro ao excluir registro: " + err.message);
+    }
+};
+
+function renderHistoryTable() {
+    const tbody = $("historyTableBody");
+    if (historyCache.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="6" class="p-8 text-center text-slate-400 text-xs">Nenhum snapshot salvo ainda.</td></tr>`;
+        return;
+    }
+
+    const fmtBRL = (v) =>
+        Number(v || 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL", maximumFractionDigits: 0 });
+
+    tbody.innerHTML = historyCache
+        .map((item) => {
+            let totalVal = 0;
+            if (item.summaryJson) {
+                try { totalVal = JSON.parse(item.summaryJson).totalValue || 0; } catch (_e) {}
+            }
+            const isV8 = Number(item.schemaVersion) >= 8;
+            const badgeArch = isV8
+                ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-50 text-blue-700 border border-blue-200">v8 Sharded (${Number(item.chunkCount || 1)} lote)</span>`
+                : `<span class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-600">v7 Legado</span>`;
+
+            const safeId = esc(item.id);
+            return `<tr class="hover:bg-slate-50 transition">
+                <td class="p-3.5 font-medium text-slate-800 whitespace-nowrap">${esc(item.dateLabel)}</td>
+                <td class="p-3.5 text-center font-mono font-bold text-slate-900 tabular-nums">${Number(item.total || 0).toLocaleString("pt-BR")}</td>
+                <td class="p-3.5 text-right font-mono font-semibold text-indigo-700 tabular-nums">${totalVal > 0 ? fmtBRL(totalVal) : "-"}</td>
+                <td class="p-3.5 text-center">${badgeArch}</td>
+                <td class="p-3.5 text-slate-500 text-xs">${esc(item.createdBy || "-")}</td>
+                <td class="p-3.5 text-right space-x-2 whitespace-nowrap">
+                    <button type="button" onclick="loadReport('${safeId}')" class="bg-blue-50 hover:bg-blue-100 text-blue-700 font-semibold px-3 py-1.5 rounded-lg text-xs transition">Carregar</button>
+                    <button type="button" onclick="deleteReport('${safeId}')" class="bg-rose-50 hover:bg-rose-100 text-rose-700 font-semibold px-3 py-1.5 rounded-lg text-xs transition">Excluir</button>
+                </td>
+            </tr>`;
+        })
+        .join("");
+}
+
+// ============================================================================
+// UPLOAD CONTINGENCIAL (.XLSX MULTI-ABAS "RELATÓRIO 30+" OU .CSV BRUTO)
+// ============================================================================
+
+function findKeyByKeywords(obj, keywords) {
+    const keys = Object.keys(obj);
+    for (const k of keys) if (keywords.includes(k)) return k;
+    for (const k of keys) for (const kw of keywords) if (k.includes(kw)) return k;
+    return null;
+}
+
+window.handleFileUpload = function (event) {
+    const file = event.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = function (e) {
+        const data = new Uint8Array(e.target.result);
+        const workbook = XLSX.read(data, { type: "array" });
+        const officialTabs = ["ESTOQUE (SC)", "ANYMARKET", "FLAGS", "ATENDIMENTO"];
+        const hasOfficialStructure = officialTabs.some((t) => workbook.SheetNames.includes(t));
+
+        let parsedOrders = [];
+        if (hasOfficialStructure) {
+            officialTabs.forEach((tabName) => {
+                if (!workbook.SheetNames.includes(tabName)) return;
+                const rows = XLSX.utils.sheet_to_json(workbook.Sheets[tabName], {
+                    header: 1,
+                    defval: "",
+                    raw: false,
+                    dateNF: "dd/mm/yyyy"
+                });
+                for (let i = 1; i < rows.length; i++) {
+                    const r = rows[i];
+                    if (!r || r.length < 2) continue;
+                    const idClean = String(r[1] || "").replace(/\D/g, "");
+                    if (!/^\d{4,}$/.test(idClean)) continue;
+
+                    const dtRaw = String(r[0] || "").trim();
+                    const stRaw = String(r[2] || "").trim().toUpperCase();
+                    const colD = String(r[3] || "").trim();
+                    const colE = String(r[4] || "").trim();
+
+                    let tipo = "Avulso";
+                    let any = "";
+                    let flg = "";
+                    let nota = "";
+
+                    if (tabName === "ATENDIMENTO") {
+                        nota = [colD, colE].filter(Boolean).join(" | ");
+                    } else if (tabName === "ANYMARKET") {
+                        any = colD || "Anymarket";
+                        nota = colE;
+                    } else if (tabName === "FLAGS") {
+                        flg = colD || "Flag";
+                        nota = colE;
+                    } else {
+                        if (/pc|montagem/i.test(colD)) tipo = "PC";
+                        else if (/retirada/i.test(colD)) tipo = "Retirada";
+                        else tipo = "Avulso";
+                        nota = colE;
+                    }
+
+                    parsedOrders.push(
+                        normalizeOrderRecord(
+                            {
+                                id: idClean,
+                                dt: dtRaw,
+                                st: stRaw,
+                                sec: tabName === "ATENDIMENTO" ? "ATENDIMENTO" : "ESTOQUE SC",
+                                tab: tabName,
+                                tipo,
+                                any,
+                                flg,
+                                nota
+                            },
+                            Date.now()
+                        )
+                    );
+                }
+            });
+        } else {
+            const firstSheet = workbook.Sheets[workbook.SheetNames[0]];
+            const jsonData = XLSX.utils.sheet_to_json(firstSheet, { defval: "", raw: false, dateNF: "dd/mm/yyyy" });
+            jsonData.forEach((row) => {
+                const rN = {};
+                for (const k in row) rN[k.trim().toLowerCase()] = row[k];
+                const kPed = findKeyByKeywords(rN, listaChavesPedido);
+                const idClean = kPed ? String(rN[kPed]).replace(/\D/g, "") : "";
+                const stRaw = String(rN["status"] || "").trim().toUpperCase();
+                if (!idClean || !stRaw) return;
+
+                const matchedCfg = tableConfig.find(
+                    (c) => stRaw.includes(c.status) || c.status.includes(stRaw)
+                );
+                if (!matchedCfg) return;
+
+                const dtStr = rN["datahora"] || rN["data"] || rN["criado em"] || "-";
+                const valNum = parseFloat(
+                    String(rN["valortotal"] || rN["valor"] || "0").replace(/[^\d,.-]/g, "").replace(",", ".")
+                ) || 0;
+
+                parsedOrders.push(
+                    normalizeOrderRecord(
+                        {
+                            id: idClean,
+                            dt: dtStr,
+                            st: matchedCfg.status,
+                            sec: matchedCfg.setor,
+                            tab: matchedCfg.setor === "ATENDIMENTO" ? "ATENDIMENTO" : "ESTOQUE (SC)",
+                            cli: rN["nomecliente"] || rN["cliente"] || "",
+                            uf: (rN["uf"] || rN["estado"] || "").toString().toUpperCase(),
+                            cid: rN["cidade"] || "",
+                            pag: rN["formapagamento"] || "",
+                            val: valNum
+                        },
+                        Date.now()
+                    )
+                );
+            });
+        }
+
+        if (parsedOrders.length === 0) {
+            alert("Nenhum pedido 30h+ válido foi identificado no arquivo selecionado.");
+            return;
+        }
+
+        activeReportMeta = null;
+        allOrders = parsedOrders;
+        rebuildAggregationsFromOrders();
+
+        $("emptyState").classList.add("hidden");
+        $("uiArea").classList.remove("hidden");
+        $("uiArea").classList.add("flex");
+        $("btnSave").classList.remove("hidden");
+        $("btnSave").classList.add("flex");
+        $("reportSourceBadge").innerText = "Arquivo Local";
+        $("currentReportLabel").innerText = `Arquivo importado: ${file.name} (${allOrders.length.toLocaleString("pt-BR")} pedidos — Não salvo)`;
+
+        updateSheetsLinkButtons();
+        refreshAllVisualizations();
+        window.switchTab("tab-analise");
     };
+    reader.readAsArrayBuffer(file);
+    event.target.value = "";
+};
 
-    await Promise.all(Array.from({ length: Math.min(maxPoolWorkers, orders.length) }, (_, w) => worker(w)));
-    await scheduleFlush(true);
-    el("timerRemaining").textContent = "00:00 (Fim)";
-    appendLog("Consulta manual concluída!", "log-info");
-  } catch (err) {
-    appendLog("Erro: " + err.message, "log-err");
-  } finally {
-    if (timerInterval) clearInterval(timerInterval);
-    state.running = false;
-    el("btnStart").disabled = false;
-    el("btnStop").disabled = true;
-    flushLogsNow();
-  }
+// ============================================================================
+// NORMALIZAÇÃO & MOTOR DE AGREGAÇÃO EM MEMÓRIA (< 10ms P/ 6.000 PEDIDOS)
+// ============================================================================
+
+function parseFlexibleDateToTs(dtStr) {
+    const s = String(dtStr || "").trim();
+    if (!s || s === "-") return 0;
+
+    let m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})(?:\s+(\d{1,2}):(\d{2}))?/);
+    if (m) {
+        let p1 = Number(m[1]), p2 = Number(m[2]), yy = Number(m[3]);
+        if (yy < 100) yy += 2000;
+        const hh = Number(m[4] || 0), mi = Number(m[5] || 0);
+        const day = p2 > 12 ? p2 : p1;
+        const month = p2 > 12 ? p1 : p2;
+        const d = new Date(yy, month - 1, day, hh, mi);
+        return isNaN(d.getTime()) ? 0 : d.getTime();
+    }
+
+    m = s.match(/^(\d{4})-(\d{2})-(\d{2})(?:[T\s](\d{2}):(\d{2}))?/);
+    if (m) {
+        const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4] || 0), Number(m[5] || 0));
+        return isNaN(d.getTime()) ? 0 : d.getTime();
+    }
+    return 0;
+}
+
+function normalizeOrderRecord(raw, referenceNowTs) {
+    const refTs = referenceNowTs || Date.now();
+    const ts = raw.ts || parseFlexibleDateToTs(raw.dt);
+    const hrs =
+        typeof raw.hrs === "number" && raw.hrs > 0
+            ? raw.hrs
+            : ts > 0
+            ? Math.max(30, Math.round(((refTs - ts) / 3600000) * 10) / 10)
+            : 30;
+
+    let stNorm = String(raw.st || "").trim().toUpperCase();
+    let setor = raw.sec || "ESTOQUE SC";
+    for (const c of tableConfig) {
+        if (stNorm.includes(c.status) || c.status.includes(stNorm)) {
+            stNorm = c.status;
+            setor = c.setor;
+            break;
+        }
+    }
+
+    const any = String(raw.any || "").trim();
+    const flg = String(raw.flg || "").trim();
+    const ret = raw.ret || raw.tipo === "Retirada" ? 1 : 0;
+    const mnt = raw.mnt || raw.tipo === "PC" ? 1 : 0;
+    const tipo = ret ? "Retirada" : mnt ? "PC" : (raw.tipo || "Avulso");
+
+    let tab = raw.tab;
+    if (!tab) {
+        if (setor === "ATENDIMENTO") tab = "ATENDIMENTO";
+        else if (any) tab = "ANYMARKET";
+        else if (flg) tab = "FLAGS";
+        else tab = "ESTOQUE (SC)";
+    }
+
+    let dtDisplay = raw.dt || "-";
+    if (ts > 0 && /^\d{4}-\d{2}-\d{2}/.test(dtDisplay)) {
+        const d = new Date(ts);
+        dtDisplay = d.toLocaleDateString("pt-BR");
+    }
+
+    const fb = manualFeedbackMap[raw.id];
+    const nota = raw.nota || (fb ? [fb.nota, fb.obs].filter(Boolean).join(" | ") : "");
+
+    return {
+        id: String(raw.id || "").trim(),
+        bling: String(raw.bling || ""),
+        cli: String(raw.cli || ""),
+        dt: dtDisplay,
+        ts,
+        hrs,
+        st: stNorm,
+        sec: setor,
+        tab,
+        tipo,
+        any,
+        flg,
+        ret,
+        mnt,
+        uf: String(raw.uf || ""),
+        cid: String(raw.cid || ""),
+        pag: String(raw.pag || ""),
+        val: Number(raw.val) || 0,
+        nota
+    };
+}
+
+function rebuildAggregationsFromOrders(fallbackCounts = null) {
+    currentCounts = {};
+    statusBreakdowns = {};
+
+    tableConfig.forEach((c) => {
+        currentCounts[c.status] = 0;
+        statusBreakdowns[c.status] = {
+            setor: c.setor,
+            total: 0,
+            avulso: 0,
+            pc: 0,
+            retirada: 0,
+            anymarket: 0,
+            flags: 0,
+            valor: 0
+        };
+    });
+
+    if (allOrders.length === 0 && fallbackCounts) {
+        Object.entries(fallbackCounts).forEach(([st, qtd]) => {
+            currentCounts[st] = Number(qtd) || 0;
+            if (statusBreakdowns[st]) statusBreakdowns[st].total = currentCounts[st];
+        });
+        return;
+    }
+
+    allOrders.forEach((o) => {
+        if (!statusBreakdowns[o.st]) {
+            currentCounts[o.st] = 0;
+            statusBreakdowns[o.st] = {
+                setor: o.sec,
+                total: 0,
+                avulso: 0,
+                pc: 0,
+                retirada: 0,
+                anymarket: 0,
+                flags: 0,
+                valor: 0
+            };
+        }
+
+        currentCounts[o.st]++;
+        const b = statusBreakdowns[o.st];
+        b.total++;
+        b.valor += o.val || 0;
+
+        if (o.any) b.anymarket++;
+        else if (o.flg) b.flags++;
+        else if (o.tipo === "PC") b.pc++;
+        else if (o.tipo === "Retirada") b.retirada++;
+        else b.avulso++;
+    });
 }
 
 // ============================================================================
-// UTILITÁRIOS DE LOG & SAÚDE
+// RENDERIZAÇÃO DE KPIs, TABELA ESCURA, GRÁFICOS E MENSAGEM DA EQUIPE
 // ============================================================================
 
-function updateHealthIndicator(emaLatencyMs, activeTarget, isAutoMode, directActive) {
-  const rounded = Math.round(emaLatencyMs);
-  const modeTag = isAutoMode ? `${activeTarget}x Auto` : `${activeTarget}x Fixo`;
-  el("txtFlow").textContent = `${modeTag} • GET-Only`;
-
-  if (rounded <= 550) {
-    el("dotHealth").className = "dot ok";
-    el("txtHealth").textContent = `ERP Saudável (${rounded}ms)`;
-  } else if (rounded <= 1150) {
-    el("dotHealth").className = "dot warn";
-    el("txtHealth").textContent = `ERP Moderado (${rounded}ms)`;
-  } else {
-    el("dotHealth").className = "dot err";
-    el("txtHealth").textContent = `ERP Lento — Protegido (${rounded}ms)`;
-  }
+function refreshAllVisualizations() {
+    populateStatusFilterDropdown();
+    updateQueuePillCounters();
+    renderExecutiveKpis();
+    renderDarkSummaryTable();
+    generateTextForTeam();
+    renderTrendHistoryChart();
+    renderStatusStackedChart();
+    renderAgingChart();
+    renderQueueDoughnutChart();
+    applyExplorerFilters(true);
 }
 
-function flushLogsNow() {
-  logFlushScheduled = false;
-  if (logQueue.length === 0) return;
-
-  const box = el("logBox");
-  const frag = document.createDocumentFragment();
-  const batch = logQueue.splice(0, logQueue.length);
-
-  for (const item of batch) {
-    const line = document.createElement("div");
-    if (item.cssClass) line.className = item.cssClass;
-    line.textContent = item.message;
-    frag.appendChild(line);
-  }
-
-  box.appendChild(frag);
-  while (box.childNodes.length > 250) {
-    box.removeChild(box.firstChild);
-  }
-  box.scrollTop = box.scrollHeight;
+function formatCurrencyBRL(value) {
+    return Number(value || 0).toLocaleString("pt-BR", {
+        style: "currency",
+        currency: "BRL",
+        maximumFractionDigits: 0
+    });
 }
 
-function appendLog(message, cssClass = "") {
-  logQueue.push({ message, cssClass });
-  if (!logFlushScheduled) {
-    logFlushScheduled = true;
-    requestAnimationFrame(flushLogsNow);
-  }
+function updateQueuePillCounters() {
+    let cEst = 0, cAny = 0, cFlg = 0, cAtd = 0;
+    allOrders.forEach((o) => {
+        if (o.tab === "ATENDIMENTO") cAtd++;
+        else if (o.tab === "ANYMARKET") cAny++;
+        else if (o.tab === "FLAGS") cFlg++;
+        else cEst++;
+    });
+
+    $("qpill-ALL").innerText = `Todos (${allOrders.length.toLocaleString("pt-BR")})`;
+    $("qpill-ESTOQUE").innerText = `📦 Aba ESTOQUE (SC) (${cEst.toLocaleString("pt-BR")})`;
+    $("qpill-ANYMARKET").innerText = `🛒 Aba ANYMARKET (${cAny.toLocaleString("pt-BR")})`;
+    $("qpill-FLAGS").innerText = `🚩 Aba FLAGS (${cFlg.toLocaleString("pt-BR")})`;
+    $("qpill-ATENDIMENTO").innerText = `🎧 Aba ATENDIMENTO (${cAtd.toLocaleString("pt-BR")})`;
 }
 
-function sleep(ms) {
-  if (ms <= 0) return Promise.resolve();
-  return new Promise((resolve) => setTimeout(resolve, ms));
+function renderExecutiveKpis() {
+    const total = allOrders.length || Object.values(currentCounts).reduce((a, b) => a + b, 0);
+    let totalVal = 0;
+    let crit72 = 0, crit120 = 0;
+    let cEst = 0, cAny = 0, cFlg = 0, cAtd = 0;
+    let cPC = 0, cAv = 0, cRet = 0;
+    let cFeedback = 0;
+
+    allOrders.forEach((o) => {
+        totalVal += o.val || 0;
+        if (o.hrs >= 72) crit72++;
+        if (o.hrs >= 120) crit120++;
+
+        if (o.tab === "ATENDIMENTO") cAtd++;
+        else if (o.tab === "ANYMARKET") cAny++;
+        else if (o.tab === "FLAGS") cFlg++;
+        else {
+            cEst++;
+            if (o.tipo === "PC") cPC++;
+            else if (o.tipo === "Retirada") cRet++;
+            else cAv++;
+        }
+
+        if (o.nota && o.nota.trim() !== "") cFeedback++;
+    });
+
+    $("kpiTotal").innerText = total.toLocaleString("pt-BR");
+    $("kpiValorTotal").innerText = totalVal > 0 ? formatCurrencyBRL(totalVal) : "R$ --";
+    $("kpiTicketMedio").innerText =
+        totalVal > 0 && total > 0 ? `Ticket médio: ${formatCurrencyBRL(totalVal / total)}` : "Aguardando valor ERP";
+
+    $("kpiAgingCrit").innerText = crit72.toLocaleString("pt-BR");
+    $("kpiAging5d").innerText = `+5 dias (120h+): ${crit120.toLocaleString("pt-BR")}`;
+
+    $("kpiEstoqueSc").innerText = cEst.toLocaleString("pt-BR");
+    $("kpiEstoqueMix").innerText = `PC: ${cPC} · Av: ${cAv} · Ret: ${cRet}`;
+
+    $("kpiAnyFlags").innerText = (cAny + cFlg).toLocaleString("pt-BR");
+    $("kpiAnyFlagsSub").innerText = `Any: ${cAny} · Flags: ${cFlg}`;
+
+    $("kpiAtendimento").innerText = cAtd.toLocaleString("pt-BR");
+    $("kpiFeedbackCount").innerText = `Planilha anotada: ${cFeedback}`;
+
+    const deltaEl = $("kpiTotalDelta");
+    let prevReport = null;
+    if (activeReportMeta && historyCache.length > 1) {
+        const idx = historyCache.findIndex((r) => r.id === activeReportMeta.id);
+        if (idx >= 0 && idx + 1 < historyCache.length) prevReport = historyCache[idx + 1];
+    } else if (!activeReportMeta && historyCache.length > 0) {
+        prevReport = historyCache[0];
+    }
+
+    if (prevReport && typeof prevReport.total === "number" && prevReport.total > 0) {
+        const diff = total - prevReport.total;
+        const pct = Math.round((Math.abs(diff) / prevReport.total) * 100);
+        if (diff < 0) {
+            deltaEl.innerText = `▼ ${diff} (-${pct}%)`;
+            deltaEl.className = "text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 font-mono tabular-nums";
+        } else if (diff > 0) {
+            deltaEl.innerText = `▲ +${diff} (+${pct}%)`;
+            deltaEl.className = "text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 font-mono tabular-nums";
+        } else {
+            deltaEl.innerText = "= Estável";
+            deltaEl.className = "text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 font-mono";
+        }
+    } else {
+        deltaEl.innerText = "Base Atual";
+        deltaEl.className = "text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 font-mono";
+    }
 }
+
+function renderDarkSummaryTable() {
+    const tbody = $("tableBody");
+    let html = "";
+    let grandTotal = 0, grandVal = 0, gAv = 0, gPc = 0, gRet = 0, gAny = 0, gFlg = 0;
+
+    const allStatuses = [
+        ...tableConfig.map((c) => c.status),
+        ...Object.keys(statusBreakdowns).filter((s) => !tableConfig.some((c) => c.status === s))
+    ];
+
+    allStatuses.forEach((st) => {
+        const b = statusBreakdowns[st];
+        if (!b) return;
+        grandTotal += b.total;
+        grandVal += b.valor;
+        gAv += b.avulso;
+        gPc += b.pc;
+        gRet += b.retirada;
+        gAny += b.anymarket;
+        gFlg += b.flags;
+
+        const badgeSetor =
+            b.setor === "ESTOQUE SC"
+                ? `<span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-blue-500/10 text-blue-400 border border-blue-500/20">Estoque SC</span>`
+                : `<span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">Atendimento</span>`;
+
+        const dim = (n, color = "text-slate-200") =>
+            n > 0 ? `<span class="font-mono font-semibold ${color}">${n}</span>` : `<span class="font-mono text-slate-600">0</span>`;
+
+        const safeAttrSt = esc(st);
+        html += `<tr data-status="${safeAttrSt}" onclick="quickFilterByStatus(this.dataset.status)" class="cursor-pointer">
+            <td class="font-medium text-slate-200">${esc(st)}</td>
+            <td>${badgeSetor}</td>
+            <td class="text-center tabular-nums">${dim(b.avulso)}</td>
+            <td class="text-center tabular-nums">${dim(b.pc, "text-indigo-300")}</td>
+            <td class="text-center tabular-nums">${dim(b.retirada, "text-orange-300")}</td>
+            <td class="text-center tabular-nums">${dim(b.anymarket, "text-sky-300")}</td>
+            <td class="text-center tabular-nums">${dim(b.flags, "text-amber-300")}</td>
+            <td class="text-right font-mono text-xs tabular-nums text-slate-300">${b.valor > 0 ? formatCurrencyBRL(b.valor) : "-"}</td>
+            <td class="text-right font-mono text-base tabular-nums ${b.total > 0 ? "text-white font-bold" : "text-slate-600"}">${b.total}</td>
+        </tr>`;
+    });
+
+    html += `<tr class="bg-slate-800/90 font-bold">
+        <td class="text-white">TOTAL CONSOLIDADO (30h+)</td>
+        <td></td>
+        <td class="text-center font-mono text-slate-200 tabular-nums">${gAv}</td>
+        <td class="text-center font-mono text-indigo-300 tabular-nums">${gPc}</td>
+        <td class="text-center font-mono text-orange-300 tabular-nums">${gRet}</td>
+        <td class="text-center font-mono text-sky-300 tabular-nums">${gAny}</td>
+        <td class="text-center font-mono text-amber-300 tabular-nums">${gFlg}</td>
+        <td class="text-right font-mono text-emerald-300 tabular-nums">${grandVal > 0 ? formatCurrencyBRL(grandVal) : "-"}</td>
+        <td class="text-right font-mono text-lg text-white tabular-nums">${grandTotal}</td>
+    </tr>`;
+
+    tbody.innerHTML = html;
+}
+
+window.quickFilterByStatus = function (statusName) {
+    if (!statusName) return;
+    activeQueuePill = "ALL";
+    ["ALL", "ESTOQUE (SC)", "ANYMARKET", "FLAGS", "ATENDIMENTO"].forEach((k) => {
+        const id = k === "ESTOQUE (SC)" ? "qpill-ESTOQUE" : `qpill-${k}`;
+        if ($(id)) $(id).classList.toggle("active", k === "ALL");
+    });
+    $("filterStatus").value = statusName;
+    applyExplorerFilters(true);
+    $("explorerSection").scrollIntoView({ behavior: "smooth", block: "start" });
+};
+
+function generateTextForTeam() {
+    const hora = new Date().toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+    let cEst = 0, cPC = 0, cAv = 0, cRet = 0, cAny = 0, cFlg = 0;
+    allOrders.forEach((o) => {
+        if (o.tab === "ANYMARKET") cAny++;
+        else if (o.tab === "FLAGS") cFlg++;
+        else if (o.tab === "ESTOQUE (SC)") {
+            cEst++;
+            if (o.tipo === "PC") cPC++;
+            else if (o.tipo === "Retirada") cRet++;
+            else cAv++;
+        }
+    });
+
+    let texto = `Bom dia meus consagrados!\n\nSegue relação de 30+ para avaliação, retirado às ${hora}, podem ter ocorrido atualizações!\n\nEstoque SC @Mario Tobal Se precisar de uma mão só avisar!\n\n`;
+    tableConfig.forEach((c) => {
+        if (c.setor === "ESTOQUE SC" && currentCounts[c.status] > 0) {
+            texto += `${c.status}    ${currentCounts[c.status]}\n`;
+        }
+    });
+
+    if (allOrders.length > 0) {
+        texto += `\nDivisão nas abas (Estoque SC): Padrão ${cEst} (Avulso: ${cAv} | PC: ${cPC} | Retirada: ${cRet}) • Anymarket: ${cAny} • Flags: ${cFlg}\n`;
+    }
+
+    texto += `\nATENDIMENTO - Já em validação, quebras bem controladas, e validando casos de pendente reembolso e retido para a finalização.\n\n`;
+    tableConfig.forEach((c) => {
+        if (c.setor === "ATENDIMENTO" && currentCounts[c.status] > 0) {
+            texto += `${c.status}    ${currentCounts[c.status]}\n`;
+        }
+    });
+
+    const sheetId = getEffectiveSpreadsheetId();
+    const sheetLink = sheetId ? `https://docs.google.com/spreadsheets/d/${sheetId}/edit` : "RELATÓRIO 30+";
+    texto += `\nSegue planilha para acompanhamento:\n${sheetLink}`;
+    currentTeamMessage = texto;
+}
+
+window.copyText = function () {
+    navigator.clipboard.writeText(currentTeamMessage).then(() => {
+        $("copyMsg").classList.remove("hidden");
+        setTimeout(() => $("copyMsg").classList.add("hidden"), 3000);
+    });
+};
+
+// ============================================================================
+// GRÁFICOS ESTRATÉGICOS (CHART.JS)
+// ============================================================================
+
+function renderTrendHistoryChart() {
+    if (chartTrendHistory) chartTrendHistory.destroy();
+    const ctx = $("trendHistoryChart").getContext("2d");
+
+    const points = [...historyCache].slice(0, 15).reverse();
+    const labels = points.length
+        ? points.map((p) => {
+              const parts = String(p.dateLabel || "").split(",");
+              return parts[0] + (parts[1] ? " " + parts[1].trim().slice(0, 5) : "");
+          })
+        : ["Atual"];
+    const values = points.length
+        ? points.map((p) => Number(p.total || 0))
+        : [allOrders.length];
+
+    chartTrendHistory = new Chart(ctx, {
+        type: "line",
+        data: {
+            labels,
+            datasets: [
+                {
+                    label: "Fila 30h+",
+                    data: values,
+                    borderColor: "#2563eb",
+                    backgroundColor: "rgba(37, 99, 235, 0.1)",
+                    borderWidth: 2.5,
+                    fill: true,
+                    tension: 0.35,
+                    pointRadius: 4,
+                    pointBackgroundColor: "#ffffff",
+                    pointBorderColor: "#2563eb",
+                    pointBorderWidth: 2
+                }
+            ]
+        },
+        options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            plugins: { legend: { display: false } },
+            scales: {
+                x: { grid: { display: false }, ticks: { maxRotation: 25, font: { size: 10 } } },
+                y: { beginAtZero: true, border: { display: false }, grid: { color: "#f1f5f9" } }
+            }
+        }
+    });
+}
+
+function renderStatusStackedChart() {
+    if (chartStatusStacked) chartStatusStacked.destroy();
+    const ctx = $("statusStackedChart").getContext("2d");
+
+    const activeSt = Object.keys(statusBreakdowns).filter((st) => statusBreakdowns[st].total > 0);
+    const labels = activeSt.map((s) => s.replace(" (SC)", ""));
+
+    chartStatusStacked = new Chart(ctx, {
+        type: "bar",
+        data: {
+            labels: labels.length ? labels : ["Sem pendências"],
+            datasets: [
+                { label: "Avulso", data: activeSt.map((s) => statusBreakdowns[s].avulso), backgroundColor: "#3b82f6", borderRadius: 4 },
+                { label: "PC (Montagem)", data: activeSt.map((s) => statusBreakdowns[s].pc), backgroundColor: "#6366f1", borderRadius: 4 },
+                { label: "Anymarket", data: activeSt.map((s) => statusBreakdowns[s].anymarket), backgroundColor: "#0ea5e9", borderRadius: 4 },
+                { label: "Flags", data: activeSt.map((s) => statusBreakdowns[s].flags), backgroundColor: "#f59e0b", borderRadius: 4 },
+                { label: "Retirada", data: activeSt.map((s) => statusBreakdowns[s].retirada), backgroundColor: "#10b981", borderRadius: 4 }
+            ]
+        },
+        options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            plugins: { legend: { position: "bottom", labels: { usePointStyle: true, boxWidth: 8, padding: 14, font: { size: 11 } } } },
+            scales: {
+                x: { stacked: true, grid: { display: false }, ticks: { font: { size: 10 } } },
+                y: { stacked: true, beginAtZero: true, border: { display: false }, grid: { color: "#f1f5f9" } }
+            }
+        }
+    });
+}
+
+function renderAgingChart() {
+    if (chartAging) chartAging.destroy();
+    let b1 = 0, b2 = 0, b3 = 0, b4 = 0;
+    allOrders.forEach((o) => {
+        if (o.hrs < 48) b1++;
+        else if (o.hrs < 72) b2++;
+        else if (o.hrs < 120) b3++;
+        else b4++;
+    });
+
+    chartAging = new Chart($("agingChart").getContext("2d"), {
+        type: "bar",
+        data: {
+            labels: ["30h – 48h", "48h – 72h", "3 a 5 dias (72–120h)", "+5 dias (120h+)"],
+            datasets: [
+                {
+                    label: "Pedidos",
+                    data: [b1, b2, b3, b4],
+                    backgroundColor: ["#3b82f6", "#f59e0b", "#f97316", "#e11d48"],
+                    borderRadius: 6,
+                    barThickness: 34
+                }
+            ]
+        },
+        options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            plugins: { legend: { display: false } },
+            scales: {
+                x: { grid: { display: false } },
+                y: { beginAtZero: true, border: { display: false }, grid: { color: "#f1f5f9" } }
+            }
+        }
+    });
+}
+
+function renderQueueDoughnutChart() {
+    if (chartQueueDoughnut) chartQueueDoughnut.destroy();
+    let qEst = 0, qAny = 0, qFlg = 0, qAtd = 0;
+    allOrders.forEach((o) => {
+        if (o.tab === "ATENDIMENTO") qAtd++;
+        else if (o.tab === "ANYMARKET") qAny++;
+        else if (o.tab === "FLAGS") qFlg++;
+        else qEst++;
+    });
+
+    chartQueueDoughnut = new Chart($("queueDoughnutChart").getContext("2d"), {
+        type: "doughnut",
+        data: {
+            labels: ["ESTOQUE (SC)", "ANYMARKET", "FLAGS", "ATENDIMENTO"],
+            datasets: [
+                {
+                    data: [qEst, qAny, qFlg, qAtd],
+                    backgroundColor: ["#2563eb", "#0ea5e9", "#f59e0b", "#10b981"],
+                    borderWidth: 0,
+                    hoverOffset: 5
+                }
+            ]
+        },
+        options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            cutout: "66%",
+            plugins: { legend: { position: "bottom", labels: { usePointStyle: true, padding: 16, font: { size: 11 } } } }
+        }
+    });
+}
+
+// ============================================================================
+// EXPLORADOR VIRTUALIZADO (6.000+ PEDIDOS SEM TRAVAR O DOM)
+// ============================================================================
+
+function populateStatusFilterDropdown() {
+    const sel = $("filterStatus");
+    const prev = sel.value;
+    const activeStatuses = Object.keys(statusBreakdowns).filter((s) => statusBreakdowns[s].total > 0);
+    let html = `<option value="ALL">Status: Todos (${allOrders.length.toLocaleString("pt-BR")})</option>`;
+    activeStatuses.forEach((st) => {
+        html += `<option value="${esc(st)}">${esc(st)} (${statusBreakdowns[st].total})</option>`;
+    });
+    sel.innerHTML = html;
+    if (activeStatuses.includes(prev)) sel.value = prev;
+}
+
+window.setQueuePill = function (queueName) {
+    activeQueuePill = queueName;
+    const mapIds = {
+        "ALL": "qpill-ALL",
+        "ESTOQUE (SC)": "qpill-ESTOQUE",
+        "ANYMARKET": "qpill-ANYMARKET",
+        "FLAGS": "qpill-FLAGS",
+        "ATENDIMENTO": "qpill-ATENDIMENTO"
+    };
+    Object.entries(mapIds).forEach(([k, id]) => {
+        if ($(id)) $(id).classList.toggle("active", k === queueName);
+    });
+    applyExplorerFilters(true);
+};
+
+window.resetExplorerFilters = function () {
+    $("searchOrderInput").value = "";
+    $("filterStatus").value = "ALL";
+    $("filterTipo").value = "ALL";
+    $("filterAging").value = "ALL";
+    $("filterFeedback").value = "ALL";
+    setQueuePill("ALL");
+};
+
+window.applyExplorerFilters = function (resetPage = true) {
+    const qText = $("searchOrderInput").value.trim().toLowerCase();
+    const fStatus = $("filterStatus").value;
+    const fTipo = $("filterTipo").value;
+    const fAging = $("filterAging").value;
+    const fFeedback = $("filterFeedback").value;
+
+    filteredOrders = allOrders.filter((o) => {
+        if (activeQueuePill !== "ALL" && o.tab !== activeQueuePill) return false;
+        if (fStatus !== "ALL" && o.st !== fStatus) return false;
+
+        if (fTipo !== "ALL") {
+            if (fTipo === "HAS_ANY" && !o.any) return false;
+            else if (fTipo === "HAS_FLAG" && !o.flg) return false;
+            else if (["PC", "Avulso", "Retirada"].includes(fTipo) && o.tipo !== fTipo) return false;
+        }
+
+        if (fAging !== "ALL") {
+            if (fAging === "30_48" && !(o.hrs < 48)) return false;
+            if (fAging === "48_72" && !(o.hrs >= 48 && o.hrs < 72)) return false;
+            if (fAging === "72_120" && !(o.hrs >= 72 && o.hrs < 120)) return false;
+            if (fAging === "120_PLUS" && !(o.hrs >= 120)) return false;
+        }
+
+        if (fFeedback === "FILLED" && !o.nota) return false;
+        if (fFeedback === "PENDING" && o.nota) return false;
+
+        if (qText) {
+            const hay = `${o.id} ${o.bling} ${o.cli} ${o.cid} ${o.uf} ${o.any} ${o.flg} ${o.nota} ${o.st}`.toLowerCase();
+            if (!hay.includes(qText)) return false;
+        }
+
+        return true;
+    });
+
+    if (resetPage) currentPage = 1;
+    $("filteredCountLabel").innerText = `${filteredOrders.length.toLocaleString("pt-BR")} pedidos`;
+    renderExplorerPage();
+};
+
+window.changeExplorerPage = function (delta) {
+    const maxPage = Math.max(1, Math.ceil(filteredOrders.length / PAGE_SIZE));
+    currentPage = Math.min(maxPage, Math.max(1, currentPage + delta));
+    renderExplorerPage();
+};
+
+function renderExplorerPage() {
+    const tbody = $("ordersExplorerBody");
+    const total = filteredOrders.length;
+
+    if (total === 0) {
+        tbody.innerHTML = `<tr><td colspan="9" class="p-10 text-center text-slate-400 font-medium">Nenhum pedido encontrado para os filtros aplicados.</td></tr>`;
+        $("pageInfoLabel").innerText = "Exibindo 0 de 0";
+        $("btnPrevPage").disabled = true;
+        $("btnNextPage").disabled = true;
+        return;
+    }
+
+    const maxPage = Math.ceil(total / PAGE_SIZE);
+    if (currentPage > maxPage) currentPage = maxPage;
+
+    const startIdx = (currentPage - 1) * PAGE_SIZE;
+    const endIdx = Math.min(total, startIdx + PAGE_SIZE);
+    const slice = filteredOrders.slice(startIdx, endIdx);
+
+    $("pageInfoLabel").innerText = `Página ${currentPage} de ${maxPage} • Exibindo ${(startIdx + 1).toLocaleString("pt-BR")}–${endIdx.toLocaleString("pt-BR")} de ${total.toLocaleString("pt-BR")}`;
+    $("btnPrevPage").disabled = currentPage <= 1;
+    $("btnNextPage").disabled = currentPage >= maxPage;
+
+    let html = "";
+    for (const o of slice) {
+        const agingBadge =
+            o.hrs >= 120
+                ? `<span class="px-2 py-0.5 rounded-full text-[11px] font-bold font-mono bg-rose-100 text-rose-800">${Math.round(o.hrs)}h</span>`
+                : o.hrs >= 72
+                ? `<span class="px-2 py-0.5 rounded-full text-[11px] font-bold font-mono bg-amber-100 text-amber-800">${Math.round(o.hrs)}h</span>`
+                : `<span class="px-2 py-0.5 rounded-full text-[11px] font-semibold font-mono bg-slate-100 text-slate-700">${Math.round(o.hrs)}h</span>`;
+
+        const tabBadge =
+            o.tab === "ANYMARKET"
+                ? `<span class="px-2 py-0.5 rounded-md text-[10px] font-bold bg-sky-50 text-sky-700 border border-sky-200">ANYMARKET</span>`
+                : o.tab === "FLAGS"
+                ? `<span class="px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-50 text-amber-700 border border-amber-200">FLAGS</span>`
+                : o.tab === "ATENDIMENTO"
+                ? `<span class="px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">ATENDIMENTO</span>`
+                : `<span class="px-2 py-0.5 rounded-md text-[10px] font-bold bg-blue-50 text-blue-700 border border-blue-200">ESTOQUE (SC)</span>`;
+
+        const tags = [];
+        if (o.tipo === "PC") tags.push(`<span class="px-2 py-0.5 rounded bg-indigo-100 text-indigo-800 font-bold text-[10px]">🛠️ PC</span>`);
+        else if (o.tipo === "Retirada") tags.push(`<span class="px-2 py-0.5 rounded bg-orange-100 text-orange-800 font-bold text-[10px]">🏢 Retirada</span>`);
+        else tags.push(`<span class="px-2 py-0.5 rounded bg-slate-100 text-slate-600 font-semibold text-[10px]">Avulso</span>`);
+
+        if (o.any) tags.push(`<span class="px-2 py-0.5 rounded bg-sky-100 text-sky-800 font-semibold text-[10px]">${esc(o.any)}</span>`);
+        if (o.flg) tags.push(`<span class="px-2 py-0.5 rounded bg-amber-100 text-amber-900 font-bold text-[10px]">🚩 ${esc(o.flg)}</span>`);
+
+        const locStr = o.cli
+            ? `<div class="font-medium text-slate-800 truncate max-w-[170px]" title="${esc(o.cli)}">${esc(o.cli)}</div><div class="text-[10px] text-slate-400">${o.cid ? esc(o.cid) + " - " : ""}${esc(o.uf || "")}</div>`
+            : `<span class="text-slate-400">-</span>`;
+
+        const notaHtml = o.nota
+            ? `<span class="inline-block px-2 py-1 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 font-semibold text-[11px]">${esc(o.nota)}</span>`
+            : `<span class="text-slate-300 text-[11px]">—</span>`;
+
+        html += `<tr class="hover:bg-slate-50/90 transition">
+            <td class="p-3 text-slate-600 font-mono whitespace-nowrap">${esc(o.dt)}</td>
+            <td class="p-3 text-center">${agingBadge}</td>
+            <td class="p-3 font-mono font-bold text-blue-700">${esc(o.id)}</td>
+            <td class="p-3 whitespace-nowrap">${tabBadge}</td>
+            <td class="p-3"><div class="flex flex-wrap gap-1">${tags.join("")}</div></td>
+            <td class="p-3"><span class="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-semibold text-[11px]">${esc(o.st)}</span></td>
+            <td class="p-3">${locStr}</td>
+            <td class="p-3 text-right font-mono font-semibold text-slate-800 whitespace-nowrap tabular-nums">${o.val > 0 ? o.val.toLocaleString("pt-BR", { style: "currency", currency: "BRL" }) : "-"}</td>
+            <td class="p-3">${notaHtml}</td>
+        </tr>`;
+    }
+
+    tbody.innerHTML = html;
+}
+
+window.copyFilteredOrderIds = function () {
+    if (filteredOrders.length === 0) return alert("Nenhum pedido na seleção atual.");
+    const text = filteredOrders.map((o) => o.id).join("\n");
+    navigator.clipboard.writeText(text).then(() => {
+        alert(`✓ ${filteredOrders.length.toLocaleString("pt-BR")} IDs de pedidos copiados!`);
+    });
+};
+
+window.copyFilteredTSV = function () {
+    if (filteredOrders.length === 0) return alert("Nenhum pedido na seleção atual.");
+    let tsv = "Data\tPedido\tStatus\tFila_Aba\tTipo\tAnymarket\tFlag\tAging_Horas\tCliente\tUF\tValor\tSituacao_Real_SC\n";
+    filteredOrders.forEach((o) => {
+        tsv += `${o.dt}\t${o.id}\t${o.st}\t${o.tab}\t${o.tipo}\t${o.any || "-"}\t${o.flg || "-"}\t${Math.round(o.hrs)}h\t${o.cli || "-"}\t${o.uf || "-"}\t${o.val || 0}\t${o.nota || ""}\n`;
+    });
+    navigator.clipboard.writeText(tsv).then(() => {
+        alert(`✓ ${filteredOrders.length.toLocaleString("pt-BR")} registros copiados em formato de planilha (TSV)!`);
+    });
+};
+
+// ============================================================================
+// EXPORTAÇÃO DE RELATÓRIO EXECUTIVO EM PDF
+// ============================================================================
+
+window.generatePDF = function () {
+    window.scrollTo(0, 0);
+    const total = allOrders.length || Object.values(currentCounts).reduce((a, b) => a + b, 0);
+    let totalVal = 0, crit72 = 0, cEst = 0, cAny = 0, cFlg = 0, cAtd = 0, cPC = 0, cAv = 0;
+
+    allOrders.forEach((o) => {
+        totalVal += o.val || 0;
+        if (o.hrs >= 72) crit72++;
+        if (o.tab === "ATENDIMENTO") cAtd++;
+        else if (o.tab === "ANYMARKET") cAny++;
+        else if (o.tab === "FLAGS") cFlg++;
+        else {
+            cEst++;
+            if (o.tipo === "PC") cPC++;
+            else cAv++;
+        }
+    });
+
+    const cardStyle = "border: 1px solid #cbd5e1; border-radius: 8px; padding: 10px 12px; background: #f8fafc;";
+    $("pdfKpiGrid").innerHTML = `
+        <div style="${cardStyle}">
+            <div style="font-size:10px; color:#64748b; font-weight:700; text-transform:uppercase;">Total Fila 30h+</div>
+            <div style="font-size:18px; font-weight:800; color:#0f172a; margin-top:3px;">${total.toLocaleString("pt-BR")}</div>
+        </div>
+        <div style="${cardStyle}">
+            <div style="font-size:10px; color:#64748b; font-weight:700; text-transform:uppercase;">Capital Retido</div>
+            <div style="font-size:18px; font-weight:800; color:#1e40af; margin-top:3px;">${totalVal > 0 ? formatCurrencyBRL(totalVal) : "N/D"}</div>
+        </div>
+        <div style="${cardStyle}">
+            <div style="font-size:10px; color:#64748b; font-weight:700; text-transform:uppercase;">Aging Crítico (72h+)</div>
+            <div style="font-size:18px; font-weight:800; color:#e11d48; margin-top:3px;">${crit72.toLocaleString("pt-BR")}</div>
+        </div>
+        <div style="${cardStyle}">
+            <div style="font-size:10px; color:#64748b; font-weight:700; text-transform:uppercase;">Anymarket / Flags</div>
+            <div style="font-size:18px; font-weight:800; color:#d97706; margin-top:3px;">${cAny} / ${cFlg}</div>
+        </div>
+    `;
+
+    $("executiveAnalysis").innerHTML = `
+        <p style="margin:0 0 8px 0;">O monitoramento operacional de Santa Catarina registra atualmente <strong>${total.toLocaleString("pt-BR")} pedidos</strong> com permanência superior a 30 horas${totalVal > 0 ? `, representando um volume financeiro retido de <strong>${formatCurrencyBRL(totalVal)}</strong>` : ""}.</p>
+        <p style="margin:0;">Na distribuição operacional das filas, <strong>${cEst.toLocaleString("pt-BR")} pedidos</strong> concentram-se na aba padrão de <em>Estoque SC</em> (${cAv} Avulsos e ${cPC} PCs com Montagem), <strong>${cAny}</strong> pertencem a canais <em>Anymarket</em>, <strong>${cFlg}</strong> possuem <em>Flags de Alerta</em> e <strong>${cAtd}</strong> estão sob tratativa do <em>Atendimento</em>.</p>
+    `;
+
+    let tableHTML = `<thead><tr><th>Status Operacional</th><th>Setor</th><th>Avulso</th><th>PC</th><th>Anymarket</th><th>Flags</th><th>Total</th></tr></thead><tbody>`;
+    tableConfig.forEach((c) => {
+        const b = statusBreakdowns[c.status] || { total: currentCounts[c.status] || 0, avulso: 0, pc: 0, anymarket: 0, flags: 0 };
+        tableHTML += `<tr>
+            <td>${esc(c.status)}</td>
+            <td>${esc(c.setor)}</td>
+            <td>${b.avulso}</td>
+            <td>${b.pc}</td>
+            <td>${b.anymarket}</td>
+            <td>${b.flags}</td>
+            <td style="font-weight:700;">${b.total}</td>
+        </tr>`;
+    });
+    $("pdfTable").innerHTML = tableHTML + `</tbody>`;
+    $("pdfDate").innerText = `Emitido em: ${new Date().toLocaleString("pt-BR")}`;
+
+    document.body.classList.add("is-printing");
+    html2pdf()
+        .set({
+            margin: 12,
+            filename: `PRO_Cloud_Executivo_30h_${new Date().toISOString().slice(0, 10)}.pdf`,
+            jsPDF: { unit: "mm", format: "a4", orientation: "portrait" }
+        })
+        .from($("pdfContent"))
+        .save()
+        .catch((err) => alert("Erro ao gerar PDF: " + err.message))
+        .finally(() => document.body.classList.remove("is-printing"));
+};

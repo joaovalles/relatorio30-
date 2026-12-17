@@ -1,6 +1,6 @@
 // ============================================================================
-// PRO CLOUD v9 — INTELIGÊNCIA OPERACIONAL 30h+ (ALTA ESCALA 6.000+ PEDIDOS)
-// Compatível com Snapshots Sharded (Extensão v2.0), Legado e RELATÓRIO 30+.xlsx
+// PRO CLOUD v10 — INTELIGÊNCIA OPERACIONAL 30h+ (ALTA ESCALA 6.000+ PEDIDOS)
+// Compatível com Snapshots Sharded (Extensão v2.2), Legado e RELATÓRIO 30+.xlsx
 // ============================================================================
 
 import { initializeApp } from "https://www.gstatic.com/firebasejs/12.17.1/firebase-app.js";
@@ -45,6 +45,15 @@ function esc(str) {
         .replace(/'/g, "&#39;");
 }
 
+function stripAccentsUpper(str) {
+    return String(str || "")
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .toUpperCase()
+        .replace(/\s+/g, " ")
+        .trim();
+}
+
 const listaChavesPedido = [
     "pedido", "idvenda", "id_venda", "id venda", "número do pedido", "numero do pedido", "nº pedido"
 ];
@@ -65,22 +74,64 @@ const tableConfig = [
     { status: "PENDENTE REEMBOLSO (SC)", setor: "ATENDIMENTO" }
 ];
 
+const ATENDIMENTO_STATUS_RULES = [
+    { kw: "AGUARDANDO DISPONIBILIDADE", canonical: "AGUARDANDO DISPONIBILIDADE (SC)" },
+    { kw: "RETIDO", canonical: "RETIDO (SC)" },
+    { kw: "INCOMPATIVEL", canonical: "INCOMPATÍVEL (SC)" },
+    { kw: "COMPATIBILIDADE", canonical: "INCOMPATÍVEL (SC)" },
+    { kw: "AGUARDANDO REVISAO", canonical: "AGUARDANDO REVISÃO (SC)" },
+    { kw: "EM ANALISE", canonical: "AGUARDANDO REVISÃO (SC)" },
+    { kw: "PARA ANALISE", canonical: "AGUARDANDO REVISÃO (SC)" },
+    { kw: "PENDENTE REEMBOLSO", canonical: "PENDENTE REEMBOLSO (SC)" }
+];
+
+const ESTOQUE_STATUS_RULES = [
+    { kw: "FATURADO", canonical: "FATURADO (SC)" },
+    { kw: "SEPARACAO", canonical: "EM SEPARAÇÃO (SC)" },
+    { kw: "AGUARDANDO COLETA", canonical: "AGUARDANDO COLETA (SC)" },
+    { kw: "VERIFICADO", canonical: "VERIFICADO (SC)" },
+    { kw: "MONTANDO SUA MAQUINA", canonical: "HD BRASIL ESTÁ MONTANDO SUA MÁQUINA (SC)" },
+    { kw: "HD BRASIL", canonical: "HD BRASIL ESTÁ MONTANDO SUA MÁQUINA (SC)" },
+    { kw: "PAGAMENTO APROVADO", canonical: "PAGAMENTO APROVADO (SC)" },
+    { kw: "EM PROCESSAMENTO", canonical: "EM PROCESSAMENTO (SC)" },
+    { kw: "PENDENTE TROCA", canonical: "PENDENTE TROCA (SC)" }
+];
+
+function canonicalizeScStatus(rawStatus, fallbackSetor = "ESTOQUE SC") {
+    const u = stripAccentsUpper(rawStatus);
+    if (!u) return { stNorm: "SEM STATUS (SC)", setor: fallbackSetor };
+
+    const branchMatches = u.match(/[A-Z0-9\s/.-]+?\([A-Z]{2}\)/g);
+    let scSeg = u;
+    if (branchMatches && branchMatches.length > 0) {
+        const scOnly = branchMatches.map((s) => s.trim()).filter((s) => s.endsWith("(SC)"));
+        if (scOnly.length > 0) scSeg = scOnly[0];
+    }
+
+    for (const r of ATENDIMENTO_STATUS_RULES) {
+        if (scSeg.includes(r.kw)) return { stNorm: r.canonical, setor: "ATENDIMENTO" };
+    }
+    for (const r of ESTOQUE_STATUS_RULES) {
+        if (scSeg.includes(r.kw)) return { stNorm: r.canonical, setor: "ESTOQUE SC" };
+    }
+
+    return { stNorm: String(rawStatus || "").trim().toUpperCase(), setor: fallbackSetor };
+}
+
 const PAGE_SIZE = 100;
 const FIRESTORE_CHUNK_SIZE = 1500;
 
-// Estado Global de Alta Escala
 let allOrders = [];
 let filteredOrders = [];
 let currentCounts = {};
 let statusBreakdowns = {};
 let historyCache = [];
 let activeReportMeta = null;
-let manualFeedbackMap = {}; // { [orderId]: { tab, nota, obs } }
+let manualFeedbackMap = {};
 let activeQueuePill = "ALL";
 let currentPage = 1;
 let currentTeamMessage = "";
 
-// Instâncias Chart.js
 let chartTrendHistory = null;
 let chartStatusStacked = null;
 let chartAging = null;
@@ -127,7 +178,6 @@ async function fazerLogin() {
 
 window.fazerLogin = fazerLogin;
 
-// Vincula eventos de login diretamente no módulo para evitar condição de corrida no carregamento
 if ($("btnLogin")) $("btnLogin").addEventListener("click", fazerLogin);
 if ($("emailInput")) {
     $("emailInput").addEventListener("keydown", (e) => {
@@ -277,7 +327,6 @@ window.syncSheetManualFeedback = async function () {
     }
 
     const rawGasUrl = getEffectiveGasUrl();
-    // URL pública /macros/s/ evita bloqueio CORS de redirecionamento de domínio quando implantado para "Qualquer pessoa"
     const publicGasUrl = rawGasUrl.replace(/\/a\/macros\/[^/]+\/s\//, "/macros/s/");
     const spreadsheetId = getEffectiveSpreadsheetId();
 
@@ -401,7 +450,6 @@ window.loadReport = async function (reportId) {
         let loadedOrders = [];
 
         if (Number(report.schemaVersion) >= 8 && Number(report.chunkCount) > 0) {
-            // Arquitetura Sharded v8+ (lê todos os lotes da subcoleção)
             const lotesSnap = await getDocs(collection(db, "relatorios", reportId, "lotes"));
             const chunkList = [];
             lotesSnap.forEach((ld) => chunkList.push(ld.data()));
@@ -414,7 +462,6 @@ window.loadReport = async function (reportId) {
                 }
             }
         } else if (report.orders) {
-            // Retrocompatibilidade com snapshots legados (v7 e anteriores)
             Object.entries(report.orders).forEach(([setor, list]) => {
                 (list || []).forEach((o) => {
                     loadedOrders.push(
@@ -440,7 +487,7 @@ window.loadReport = async function (reportId) {
         $("btnSave").classList.remove("flex");
         $("feedbackSyncBadge").classList.add("hidden");
 
-        const archLabel = Number(report.schemaVersion) >= 8 ? "Coletor ERP v2.0" : "Snapshot Legado";
+        const archLabel = Number(report.schemaVersion) >= 8 ? "Coletor ERP v2.2" : "Snapshot Legado";
         $("reportSourceBadge").innerText = archLabel;
         $("currentReportLabel").innerText = `Snapshot ativo: ${report.dateLabel} • ${allOrders.length.toLocaleString("pt-BR")} pedidos`;
 
@@ -480,7 +527,7 @@ window.saveCurrentReport = async function () {
 
         const sheetId = getEffectiveSpreadsheetId();
         const masterDoc = {
-            schemaVersion: 8,
+            schemaVersion: 10,
             timestamp: ts,
             dateLabel: new Date(ts).toLocaleString("pt-BR"),
             total: allOrders.length,
@@ -552,7 +599,7 @@ function renderHistoryTable() {
             }
             const isV8 = Number(item.schemaVersion) >= 8;
             const badgeArch = isV8
-                ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-50 text-blue-700 border border-blue-200">v8 Sharded (${Number(item.chunkCount || 1)} lote)</span>`
+                ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-50 text-blue-700 border border-blue-200">v${Number(item.schemaVersion)} Sharded (${Number(item.chunkCount || 1)} lote)</span>`
                 : `<span class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-600">v7 Legado</span>`;
 
             const safeId = esc(item.id);
@@ -662,10 +709,8 @@ window.handleFileUpload = function (event) {
                 const stRaw = String(rN["status"] || "").trim().toUpperCase();
                 if (!idClean || !stRaw) return;
 
-                const matchedCfg = tableConfig.find(
-                    (c) => stRaw.includes(c.status) || c.status.includes(stRaw)
-                );
-                if (!matchedCfg) return;
+                const canon = canonicalizeScStatus(stRaw, "");
+                if (!canon.setor) return;
 
                 const dtStr = rN["datahora"] || rN["data"] || rN["criado em"] || "-";
                 const valNum = parseFloat(
@@ -677,9 +722,9 @@ window.handleFileUpload = function (event) {
                         {
                             id: idClean,
                             dt: dtStr,
-                            st: matchedCfg.status,
-                            sec: matchedCfg.setor,
-                            tab: matchedCfg.setor === "ATENDIMENTO" ? "ATENDIMENTO" : "ESTOQUE (SC)",
+                            st: canon.stNorm,
+                            sec: canon.setor,
+                            tab: canon.setor === "ATENDIMENTO" ? "ATENDIMENTO" : "ESTOQUE (SC)",
                             cli: rN["nomecliente"] || rN["cliente"] || "",
                             uf: (rN["uf"] || rN["estado"] || "").toString().toUpperCase(),
                             cid: rN["cidade"] || "",
@@ -754,15 +799,7 @@ function normalizeOrderRecord(raw, referenceNowTs) {
             ? Math.max(30, Math.round(((refTs - ts) / 3600000) * 10) / 10)
             : 30;
 
-    let stNorm = String(raw.st || "").trim().toUpperCase();
-    let setor = raw.sec || "ESTOQUE SC";
-    for (const c of tableConfig) {
-        if (stNorm.includes(c.status) || c.status.includes(stNorm)) {
-            stNorm = c.status;
-            setor = c.setor;
-            break;
-        }
-    }
+    const { stNorm, setor } = canonicalizeScStatus(raw.st, raw.sec || "ESTOQUE SC");
 
     const any = String(raw.any || "").trim();
     const flg = String(raw.flg || "").trim();
@@ -771,9 +808,10 @@ function normalizeOrderRecord(raw, referenceNowTs) {
     const tipo = ret ? "Retirada" : mnt ? "PC" : (raw.tipo || "Avulso");
 
     let tab = raw.tab;
-    if (!tab) {
-        if (setor === "ATENDIMENTO") tab = "ATENDIMENTO";
-        else if (any) tab = "ANYMARKET";
+    if (setor === "ATENDIMENTO") {
+        tab = "ATENDIMENTO";
+    } else if (!tab) {
+        if (any) tab = "ANYMARKET";
         else if (flg) tab = "FLAGS";
         else tab = "ESTOQUE (SC)";
     }
